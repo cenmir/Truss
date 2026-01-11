@@ -7,7 +7,7 @@ from collections import deque
 from enum import Enum, auto
 from PyQt6.QtWidgets import QWidget
 from PyQt6.QtCore import Qt, QPointF, pyqtSignal
-from PyQt6.QtGui import QPainter, QPen, QBrush, QColor, QMouseEvent, QWheelEvent, QTransform, QFont, QFontMetrics
+from PyQt6.QtGui import QPainter, QPen, QBrush, QColor, QMouseEvent, QWheelEvent, QTransform, QFont, QFontMetrics, QLinearGradient
 
 
 def jet_colormap(value: float, vmin: float, vmax: float) -> QColor:
@@ -211,6 +211,17 @@ class CanvasWidget(QWidget):
         # Point loads: dict of node_idx -> (fx, fy)
         # Stores force components in x and y directions
         self.point_loads: dict[int, tuple[float, float]] = {}
+
+        # Colorbar settings (screen space coordinates)
+        self.colorbar_x: int | None = None  # None = auto-position (right side)
+        self.colorbar_y: int = 15
+        self.colorbar_width: int = 20
+        self.colorbar_height: int = 150
+        self.colorbar_selected: bool = False
+        self.colorbar_dragging: bool = False
+        self.colorbar_resizing: str | None = None  # 'tl', 'tr', 'bl', 'br' or None
+        self.colorbar_drag_start: tuple[int, int] | None = None
+        self.colorbar_resize_start: tuple[int, int, int, int] | None = None  # (x, y, w, h)
 
         # Make canvas focusable
         self.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
@@ -587,6 +598,12 @@ class CanvasWidget(QWidget):
         use_stress_coloring = self.show_stress_field and self.element_stresses is not None
         use_force_coloring = self.show_force_field and self.element_forces is not None
         use_strain_coloring = self.show_strain_field and self.element_strains is not None
+        use_disp_coloring = self.show_displacement_field and self.has_displacements()
+
+        # Calculate nodal displacement magnitudes for interpolated coloring
+        nodal_disp_mags = None
+        if use_disp_coloring:
+            nodal_disp_mags = [math.sqrt(dx*dx + dy*dy) for dx, dy in self.displacements]
 
         # Get value range for coloring
         if use_stress_coloring:
@@ -598,6 +615,9 @@ class CanvasWidget(QWidget):
         elif use_strain_coloring:
             values = self.element_strains
             vmin, vmax = min(values), max(values)
+        elif use_disp_coloring and nodal_disp_mags:
+            values = None  # Nodal values, not element values
+            vmin, vmax = min(nodal_disp_mags), max(nodal_disp_mags)
         else:
             values = None
             vmin, vmax = 0, 1
@@ -611,18 +631,34 @@ class CanvasWidget(QWidget):
                 # Highlight hovered edge in connect mode
                 if self.mode == Mode.CONNECT and self.hovered_edge == (idx1, idx2):
                     pen = QPen(QColor(255, 0, 0), 4)  # Red, thicker
+                    painter.setPen(pen)
+                    painter.drawLine(
+                        int(node1.x), int(node1.y),
+                        int(node2.x), int(node2.y)
+                    )
                 elif values is not None and iel < len(values):
-                    # Use colormap for stress/force/strain
+                    # Use colormap for stress/force/strain (element-based, flat color)
                     color = jet_colormap(values[iel], vmin, vmax)
                     pen = QPen(color, 4)  # Thicker for visibility
+                    painter.setPen(pen)
+                    painter.drawLine(
+                        int(node1.x), int(node1.y),
+                        int(node2.x), int(node2.y)
+                    )
+                elif use_disp_coloring and nodal_disp_mags:
+                    # Use interpolated gradient for nodal displacement magnitudes
+                    self._draw_interpolated_line(
+                        painter, node1.x, node1.y, node2.x, node2.y,
+                        nodal_disp_mags[idx1], nodal_disp_mags[idx2],
+                        vmin, vmax, line_width=4
+                    )
                 else:
                     pen = QPen(QColor(128, 128, 128), 2)
-
-                painter.setPen(pen)
-                painter.drawLine(
-                    int(node1.x), int(node1.y),
-                    int(node2.x), int(node2.y)
-                )
+                    painter.setPen(pen)
+                    painter.drawLine(
+                        int(node1.x), int(node1.y),
+                        int(node2.x), int(node2.y)
+                    )
 
         # Draw preview line in draw mode (mouse_pos is already in world coords)
         if self.mode == Mode.DRAW and self.draw_source_node is not None and self.mouse_pos is not None:
@@ -653,6 +689,8 @@ class CanvasWidget(QWidget):
 
         # Draw nodes
         for i, node in enumerate(self.nodes):
+            # Determine node color based on state
+            use_field_color = False
             if node.marked_for_connect:
                 # Cyan for first node in connectivity mode
                 pen = QPen(QColor(0, 0, 0), 3)
@@ -676,15 +714,23 @@ class CanvasWidget(QWidget):
                 # Orange highlight for hovered node in connect mode
                 pen = QPen(QColor(0, 0, 0), 3)
                 brush = QBrush(QColor(255, 165, 0))  # Orange
+            elif use_disp_coloring and nodal_disp_mags and i < len(nodal_disp_mags):
+                # Color node by displacement magnitude
+                color = jet_colormap(nodal_disp_mags[i], vmin, vmax)
+                pen = QPen(QColor(0, 0, 0), 2)
+                brush = QBrush(color)
+                use_field_color = True
             else:
                 pen = QPen(QColor(0, 0, 139), 2)
                 brush = QBrush(QColor(65, 105, 225))  # Royal blue
 
             painter.setPen(pen)
             painter.setBrush(brush)
+            # Draw slightly larger nodes when showing field colors for visibility
+            radius = node.radius + 2 if use_field_color else node.radius
             painter.drawEllipse(
                 QPointF(node.x, node.y),
-                node.radius, node.radius
+                radius, radius
             )
 
         # Draw boundary condition symbols
@@ -703,9 +749,16 @@ class CanvasWidget(QWidget):
         if self.show_element_numbers:
             self._draw_element_numbers(painter)
 
-        # Draw displacement field (arrows showing displacement at each node)
-        if self.show_displacement_field and self.has_displacements():
-            self._draw_displacement_field(painter)
+        # Draw colorbar for active field visualization
+        if use_stress_coloring and self.element_stresses:
+            self._draw_colorbar(painter, vmin, vmax, "Stress", "MPa")
+        elif use_force_coloring and self.element_forces:
+            self._draw_colorbar(painter, vmin, vmax, "Force", "N")
+        elif use_strain_coloring and self.element_strains:
+            self._draw_colorbar(painter, vmin, vmax, "Strain", "-")
+        elif use_disp_coloring and nodal_disp_mags:
+            # Colorbar for displacement magnitude (nodal values interpolated on elements)
+            self._draw_colorbar(painter, vmin, vmax, "Disp.", "mm")
 
     def mousePressEvent(self, event: QMouseEvent):
         screen_x, screen_y = event.position().x(), event.position().y()
@@ -721,6 +774,35 @@ class CanvasWidget(QWidget):
         if event.button() != Qt.MouseButton.LeftButton:
             return
 
+        # Check for colorbar interaction first (screen space)
+        if self._is_colorbar_visible():
+            sx, sy = int(screen_x), int(screen_y)
+
+            # Check if clicking on a resize handle (when selected)
+            if self.colorbar_selected:
+                handle = self._get_colorbar_resize_handle(sx, sy)
+                if handle:
+                    self.colorbar_resizing = handle
+                    x, y, w, h = self._get_colorbar_rect()
+                    self.colorbar_resize_start = (x, y, w, h)
+                    self.colorbar_drag_start = (sx, sy)
+                    return
+
+            # Check if clicking on colorbar to select/drag
+            if self._point_in_colorbar(sx, sy):
+                # Select and start dragging immediately
+                self.colorbar_selected = True
+                self.colorbar_dragging = True
+                x, y, w, h = self._get_colorbar_rect()
+                self.colorbar_drag_start = (sx - x, sy - y)
+                self.update()
+                return
+            else:
+                # Clicked outside colorbar - deselect
+                if self.colorbar_selected:
+                    self.colorbar_selected = False
+                    self.update()
+
         # Convert screen to world coordinates for interactions
         x, y = self.screen_to_world(screen_x, screen_y)
         ctrl_held = event.modifiers() & Qt.KeyboardModifier.ControlModifier
@@ -734,6 +816,7 @@ class CanvasWidget(QWidget):
 
     def mouseMoveEvent(self, event: QMouseEvent):
         screen_x, screen_y = event.position().x(), event.position().y()
+        sx, sy = int(screen_x), int(screen_y)
 
         # Handle panning
         if self.panning and self.pan_start is not None and self.pan_start_offset is not None:
@@ -743,6 +826,65 @@ class CanvasWidget(QWidget):
                 self.pan_start_offset.x() + dx,
                 self.pan_start_offset.y() + dy
             )
+            self.update()
+            return
+
+        # Handle colorbar dragging
+        if self.colorbar_dragging and self.colorbar_drag_start is not None:
+            offset_x, offset_y = self.colorbar_drag_start
+            self.colorbar_x = sx - offset_x
+            self.colorbar_y = sy - offset_y
+            self.update()
+            return
+
+        # Handle colorbar resizing
+        if self.colorbar_resizing and self.colorbar_resize_start is not None and self.colorbar_drag_start is not None:
+            orig_x, orig_y, orig_w, orig_h = self.colorbar_resize_start
+            start_sx, start_sy = self.colorbar_drag_start
+            dx = sx - start_sx
+            dy = sy - start_sy
+
+            # Minimum dimensions
+            min_w, min_h = 15, 50
+
+            if self.colorbar_resizing == 'tl':
+                # Top-left: move x,y and adjust w,h
+                new_x = orig_x + dx
+                new_y = orig_y + dy
+                new_w = orig_w - dx
+                new_h = orig_h - dy
+                if new_w >= min_w and new_h >= min_h:
+                    self.colorbar_x = new_x
+                    self.colorbar_y = new_y
+                    self.colorbar_width = new_w
+                    self.colorbar_height = new_h
+            elif self.colorbar_resizing == 'tr':
+                # Top-right: move y, adjust w,h
+                new_y = orig_y + dy
+                new_w = orig_w + dx
+                new_h = orig_h - dy
+                if new_w >= min_w and new_h >= min_h:
+                    self.colorbar_y = new_y
+                    self.colorbar_width = new_w
+                    self.colorbar_height = new_h
+            elif self.colorbar_resizing == 'bl':
+                # Bottom-left: move x, adjust w,h
+                new_x = orig_x + dx
+                new_w = orig_w - dx
+                new_h = orig_h + dy
+                if new_w >= min_w and new_h >= min_h:
+                    self.colorbar_x = new_x
+                    self.colorbar_width = new_w
+                    self.colorbar_height = new_h
+            elif self.colorbar_resizing == 'br':
+                # Bottom-right: just adjust w,h
+                new_w = orig_w + dx
+                new_h = orig_h + dy
+                if new_w >= min_w:
+                    self.colorbar_width = new_w
+                if new_h >= min_h:
+                    self.colorbar_height = new_h
+
             self.update()
             return
 
@@ -794,6 +936,14 @@ class CanvasWidget(QWidget):
                 self.setCursor(Qt.CursorShape.PointingHandCursor)
             else:
                 self.setCursor(Qt.CursorShape.ArrowCursor)
+            return
+
+        # Handle end of colorbar dragging/resizing
+        if self.colorbar_dragging or self.colorbar_resizing:
+            self.colorbar_dragging = False
+            self.colorbar_resizing = None
+            self.colorbar_drag_start = None
+            self.colorbar_resize_start = None
             return
 
         if self.selection_box_start is not None:
@@ -1028,7 +1178,7 @@ class CanvasWidget(QWidget):
             # Convert node position to screen coordinates
             screen_x, screen_y = self.world_to_screen(node.x, node.y)
 
-            text = str(i)
+            text = str(i + 1)  # 1-based indexing for display
             text_width = metrics.horizontalAdvance(text)
             text_height = metrics.height()
 
@@ -1098,7 +1248,7 @@ class CanvasWidget(QWidget):
             # Convert to screen coordinates
             screen_x, screen_y = self.world_to_screen(mid_x, mid_y)
 
-            text = str(elem_idx)
+            text = str(elem_idx + 1)  # 1-based indexing for display
             text_width = metrics.horizontalAdvance(text)
             text_height = metrics.height()
 
@@ -1305,6 +1455,172 @@ class CanvasWidget(QWidget):
                 QPointF(p2_x, p2_y),
             ]
             painter.drawPolygon(arrow_points)
+
+    def _draw_interpolated_line(self, painter: QPainter,
+                                  x1: float, y1: float, x2: float, y2: float,
+                                  val1: float, val2: float,
+                                  vmin: float, vmax: float,
+                                  line_width: float = 4, n_segments: int = 20):
+        """
+        Draw a line with color interpolated between two nodal values.
+
+        Args:
+            painter: QPainter instance
+            x1, y1: Start point coordinates
+            x2, y2: End point coordinates
+            val1: Value at start node
+            val2: Value at end node
+            vmin, vmax: Value range for colormap normalization
+            line_width: Width of the line
+            n_segments: Number of segments for smooth interpolation
+        """
+        # Enable antialiasing for smooth lines
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+
+        for i in range(n_segments):
+            # Calculate segment endpoints
+            t1 = i / n_segments
+            t2 = (i + 1) / n_segments
+
+            sx1 = x1 + t1 * (x2 - x1)
+            sy1 = y1 + t1 * (y2 - y1)
+            sx2 = x1 + t2 * (x2 - x1)
+            sy2 = y1 + t2 * (y2 - y1)
+
+            # Interpolate value at segment midpoint
+            t_mid = (t1 + t2) / 2
+            val_mid = val1 + t_mid * (val2 - val1)
+
+            # Get color for this segment
+            color = jet_colormap(val_mid, vmin, vmax)
+            pen = QPen(color, line_width)
+            pen.setCapStyle(Qt.PenCapStyle.RoundCap)  # Smooth caps
+            pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)  # Smooth joins
+            painter.setPen(pen)
+            # Use QPointF for floating-point precision
+            painter.drawLine(QPointF(sx1, sy1), QPointF(sx2, sy2))
+
+    def _get_colorbar_rect(self) -> tuple[int, int, int, int]:
+        """Get colorbar position and size (x, y, width, height)"""
+        margin = 15
+        x = self.colorbar_x if self.colorbar_x is not None else (self.width() - self.colorbar_width - margin)
+        return (x, self.colorbar_y, self.colorbar_width, self.colorbar_height)
+
+    def _point_in_colorbar(self, px: int, py: int) -> bool:
+        """Check if a point is inside the colorbar area"""
+        x, y, w, h = self._get_colorbar_rect()
+        # Include some margin around the bar for easier clicking
+        margin = 30
+        return (x - margin <= px <= x + w + 5 and y - 20 <= py <= y + h + 40)
+
+    def _get_colorbar_resize_handle(self, px: int, py: int) -> str | None:
+        """Check if a point is on a resize handle, returns 'tl', 'tr', 'bl', 'br' or None"""
+        x, y, w, h = self._get_colorbar_rect()
+        handle_size = 8
+
+        # Check corners
+        corners = {
+            'tl': (x, y),
+            'tr': (x + w, y),
+            'bl': (x, y + h),
+            'br': (x + w, y + h)
+        }
+
+        for corner, (cx, cy) in corners.items():
+            if abs(px - cx) <= handle_size and abs(py - cy) <= handle_size:
+                return corner
+        return None
+
+    def _is_colorbar_visible(self) -> bool:
+        """Check if any field visualization is active (colorbar should be shown)"""
+        if self.show_stress_field and self.element_stresses:
+            return True
+        if self.show_force_field and self.element_forces:
+            return True
+        if self.show_strain_field and self.element_strains:
+            return True
+        if self.show_displacement_field and self.has_displacements():
+            return True
+        return False
+
+    def _draw_colorbar(self, painter: QPainter, vmin: float, vmax: float, label: str, unit: str):
+        """Draw a colorbar legend showing the field value range"""
+        # Draw in screen space
+        painter.resetTransform()
+
+        # Get colorbar dimensions and position
+        x, y, bar_width, bar_height = self._get_colorbar_rect()
+
+        # Draw colorbar gradient (vertical, blue at bottom, red at top)
+        gradient = QLinearGradient(x, y + bar_height, x, y)
+
+        # Add jet colormap stops
+        gradient.setColorAt(0.0, QColor(0, 0, 255))       # Blue
+        gradient.setColorAt(0.25, QColor(0, 255, 255))    # Cyan
+        gradient.setColorAt(0.5, QColor(0, 255, 0))       # Green
+        gradient.setColorAt(0.75, QColor(255, 255, 0))    # Yellow
+        gradient.setColorAt(1.0, QColor(255, 0, 0))       # Red
+
+        # Draw the colorbar rectangle
+        painter.setPen(QPen(QColor(0, 0, 0), 1))
+        painter.setBrush(QBrush(gradient))
+        painter.drawRect(x, y, bar_width, bar_height)
+
+        # Draw text labels (white for visibility on dark themes)
+        font = QFont("Arial", 9)
+        painter.setFont(font)
+        painter.setPen(QPen(QColor(255, 255, 255)))
+        metrics = QFontMetrics(font)
+
+        # Max value at top
+        max_text = f"{vmax:.4g}"
+        text_x = x - metrics.horizontalAdvance(max_text) - 5
+        painter.drawText(int(text_x), int(y + metrics.ascent()), max_text)
+
+        # Min value at bottom
+        min_text = f"{vmin:.4g}"
+        text_x = x - metrics.horizontalAdvance(min_text) - 5
+        painter.drawText(int(text_x), int(y + bar_height), min_text)
+
+        # Draw unit label below colorbar
+        unit_text = f"[{unit}]"
+        unit_x = x + (bar_width - metrics.horizontalAdvance(unit_text)) // 2
+        painter.drawText(int(unit_x), int(y + bar_height + metrics.height() + 5), unit_text)
+
+        # Draw field label above colorbar
+        title_font = QFont("Arial", 10, QFont.Weight.Bold)
+        painter.setFont(title_font)
+        painter.setPen(QPen(QColor(255, 255, 255)))
+        title_metrics = QFontMetrics(title_font)
+        title_x = x + (bar_width - title_metrics.horizontalAdvance(label)) // 2
+        painter.drawText(int(title_x), int(y - 5), label)
+
+        # Draw deformation factor if applicable
+        if self.displacement_scale > 0:
+            scale_font = QFont("Arial", 8)
+            painter.setFont(scale_font)
+            painter.setPen(QPen(QColor(255, 255, 255)))
+            scale_metrics = QFontMetrics(scale_font)
+            scale_text = f"Def. factor: {self.displacement_scale:.2f}"
+            scale_x = x + bar_width - scale_metrics.horizontalAdvance(scale_text)
+            painter.drawText(int(scale_x), int(y + bar_height + metrics.height() + scale_metrics.height() + 10), scale_text)
+
+        # Draw selection handles if colorbar is selected
+        if self.colorbar_selected:
+            handle_size = 6
+            painter.setPen(QPen(QColor(0, 120, 215), 2))
+            painter.setBrush(QBrush(QColor(255, 255, 255)))
+
+            # Draw bounding box
+            painter.drawRect(x - 2, y - 2, bar_width + 4, bar_height + 4)
+
+            # Draw corner handles
+            corners = [(x, y), (x + bar_width, y), (x, y + bar_height), (x + bar_width, y + bar_height)]
+            for cx, cy in corners:
+                painter.drawRect(int(cx - handle_size // 2), int(cy - handle_size // 2), handle_size, handle_size)
+
+        # Restore transform
+        painter.setTransform(self.get_view_transform())
 
     def _point_to_line_distance(self, px: float, py: float,
                                  x1: float, y1: float,
@@ -1704,12 +2020,12 @@ class CanvasWidget(QWidget):
         lines.append("]")
         lines.append("")
 
-        # Connections list (element definitions)
-        lines.append("# Connections / elements (node_i, node_j)")
+        # Connections list (element definitions) - 1-based indexing
+        lines.append("# Connections / elements (node_i, node_j) - 1-based indexing")
         lines.append("connections = [")
         for i, (a, b) in enumerate(self.connections):
             comma = "," if i < len(self.connections) - 1 else ""
-            lines.append(f"    [{a}, {b}]{comma}")
+            lines.append(f"    [{a + 1}, {b + 1}]{comma}")  # Convert to 1-based
         lines.append("]")
 
         # Displacements (if available)
@@ -1722,10 +2038,10 @@ class CanvasWidget(QWidget):
                 lines.append(f"    [{dx:.6f}, {dy:.6f}]{comma}")
             lines.append("]")
 
-        # Boundary conditions (if any)
+        # Boundary conditions (if any) - 1-based indexing
         if self.boundary_conditions:
             lines.append("")
-            lines.append("# Boundary conditions (node_index, bc_x, bc_y)")
+            lines.append("# Boundary conditions (node_index, bc_x, bc_y) - 1-based indexing")
             lines.append("# None = free, 0 = fixed, other = prescribed displacement")
             lines.append("boundary_conditions = [")
             bc_items = sorted(self.boundary_conditions.items())
@@ -1733,18 +2049,55 @@ class CanvasWidget(QWidget):
                 comma = "," if i < len(bc_items) - 1 else ""
                 bc_x_str = "None" if bc_x is None else f"{bc_x:.6f}"
                 bc_y_str = "None" if bc_y is None else f"{bc_y:.6f}"
-                lines.append(f"    [{node_idx}, {bc_x_str}, {bc_y_str}]{comma}")
+                lines.append(f"    [{node_idx + 1}, {bc_x_str}, {bc_y_str}]{comma}")  # Convert to 1-based
             lines.append("]")
 
-        # Point loads (if any)
+        # Point loads (if any) - 1-based indexing
         if self.point_loads:
             lines.append("")
-            lines.append("# Point loads (node_index, fx, fy)")
+            lines.append("# Point loads (node_index, fx, fy) - 1-based indexing")
             lines.append("point_loads = [")
             load_items = sorted(self.point_loads.items())
             for i, (node_idx, (fx, fy)) in enumerate(load_items):
                 comma = "," if i < len(load_items) - 1 else ""
-                lines.append(f"    [{node_idx}, {fx:.6f}, {fy:.6f}]{comma}")
+                lines.append(f"    [{node_idx + 1}, {fx:.6f}, {fy:.6f}]{comma}")  # Convert to 1-based
+            lines.append("]")
+
+        # Solver results (if available)
+        if self.element_forces is not None and len(self.element_forces) == len(self.connections):
+            lines.append("")
+            lines.append("# Element forces (N)")
+            lines.append("element_forces = [")
+            for i, f in enumerate(self.element_forces):
+                comma = "," if i < len(self.element_forces) - 1 else ""
+                lines.append(f"    {f:.6f}{comma}")
+            lines.append("]")
+
+        if self.element_stresses is not None and len(self.element_stresses) == len(self.connections):
+            lines.append("")
+            lines.append("# Element stresses (MPa)")
+            lines.append("element_stresses = [")
+            for i, s in enumerate(self.element_stresses):
+                comma = "," if i < len(self.element_stresses) - 1 else ""
+                lines.append(f"    {s:.6f}{comma}")
+            lines.append("]")
+
+        if self.element_strains is not None and len(self.element_strains) == len(self.connections):
+            lines.append("")
+            lines.append("# Element strains (-)")
+            lines.append("element_strains = [")
+            for i, e in enumerate(self.element_strains):
+                comma = "," if i < len(self.element_strains) - 1 else ""
+                lines.append(f"    {e:.10f}{comma}")
+            lines.append("]")
+
+        if self.element_deformations is not None and len(self.element_deformations) == len(self.connections):
+            lines.append("")
+            lines.append("# Element deformations (mm)")
+            lines.append("element_deformations = [")
+            for i, d in enumerate(self.element_deformations):
+                comma = "," if i < len(self.element_deformations) - 1 else ""
+                lines.append(f"    {d:.6f}{comma}")
             lines.append("]")
 
         return "\n".join(lines)
@@ -1771,26 +2124,41 @@ class CanvasWidget(QWidget):
             if not coordinates:
                 return False
 
-            # Find all [i, j] pairs in connections section
+            # Find all [i, j] pairs in connections section (1-based in file, convert to 0-based)
             conn_start = text.find("connections")
             connections = []
             if conn_start != -1:
-                # Get text after "connections" but before "displacements" if it exists
+                # Get text after "connections" but before next section
                 conn_section = text[conn_start:]
-                disp_idx = conn_section.find("displacements")
-                if disp_idx != -1:
-                    conn_section = conn_section[:disp_idx]
+                # Limit to connections section only
+                end_idx = len(conn_section)
+                for section_name in ["displacements", "boundary_conditions", "point_loads"]:
+                    idx = conn_section.find(section_name)
+                    if idx != -1:
+                        end_idx = min(end_idx, idx)
+                conn_section = conn_section[:end_idx]
                 conn_rows = re.findall(r'\[([\d,\s]+)\]', conn_section)
                 for row in conn_rows:
                     values = [int(v.strip()) for v in row.split(',')]
                     if len(values) >= 2:
-                        connections.append((values[0], values[1]))
+                        # Convert from 1-based to 0-based indexing
+                        connections.append((values[0] - 1, values[1] - 1))
 
             # Find displacements section (optional)
             displacements = None
             disp_start = text.find("displacements")
             if disp_start != -1:
                 disp_section = text[disp_start:]
+                # Limit to just the displacements section (stop at boundary_conditions or point_loads)
+                bc_idx = disp_section.find("boundary_conditions")
+                pl_idx = disp_section.find("point_loads")
+                end_idx = len(disp_section)
+                if bc_idx != -1:
+                    end_idx = min(end_idx, bc_idx)
+                if pl_idx != -1:
+                    end_idx = min(end_idx, pl_idx)
+                disp_section = disp_section[:end_idx]
+
                 disp_rows = re.findall(r'\[([\d.,\s-]+)\]', disp_section)
                 displacements = []
                 for row in disp_rows:
@@ -1818,33 +2186,99 @@ class CanvasWidget(QWidget):
                 self.displacements = None
                 self.original_positions = None
 
-            # Find boundary conditions section (optional)
+            # Find boundary conditions section (optional) - 1-based in file, convert to 0-based
             self.boundary_conditions = {}
             bc_start = text.find("boundary_conditions")
             if bc_start != -1:
                 bc_section = text[bc_start:]
+                # Limit to just the boundary_conditions section (stop at point_loads)
+                pl_idx = bc_section.find("point_loads")
+                if pl_idx != -1:
+                    bc_section = bc_section[:pl_idx]
                 # Match [node_idx, bc_x, bc_y] where bc values can be None or numbers
                 bc_rows = re.findall(r'\[(\d+),\s*(None|[\d.\-e]+),\s*(None|[\d.\-e]+)\]', bc_section)
                 for row in bc_rows:
-                    node_idx = int(row[0])
+                    node_idx = int(row[0]) - 1  # Convert from 1-based to 0-based
                     bc_x = None if row[1] == "None" else float(row[1])
                     bc_y = None if row[2] == "None" else float(row[2])
-                    if node_idx < len(self.nodes):
+                    if 0 <= node_idx < len(self.nodes):
                         self.boundary_conditions[node_idx] = (bc_x, bc_y)
 
-            # Find point loads section (optional)
+            # Find point loads section (optional) - 1-based in file, convert to 0-based
             self.point_loads = {}
             load_start = text.find("point_loads")
             if load_start != -1:
                 load_section = text[load_start:]
+                # Limit to point_loads section
+                for section_name in ["element_forces", "element_stresses", "element_strains"]:
+                    idx = load_section.find(section_name)
+                    if idx != -1:
+                        load_section = load_section[:idx]
+                        break
                 # Match [node_idx, fx, fy]
                 load_rows = re.findall(r'\[(\d+),\s*([\d.\-e]+),\s*([\d.\-e]+)\]', load_section)
                 for row in load_rows:
-                    node_idx = int(row[0])
+                    node_idx = int(row[0]) - 1  # Convert from 1-based to 0-based
                     fx = float(row[1])
                     fy = float(row[2])
-                    if node_idx < len(self.nodes):
+                    if 0 <= node_idx < len(self.nodes):
                         self.point_loads[node_idx] = (fx, fy)
+
+            # Find solver results (optional)
+            self.element_forces = None
+            self.element_stresses = None
+            self.element_strains = None
+            self.element_deformations = None
+            self.nodal_reactions = None
+
+            # Parse element_forces
+            ef_start = text.find("element_forces")
+            if ef_start != -1:
+                ef_section = text[ef_start:]
+                # Limit section
+                for section_name in ["element_stresses", "element_strains", "element_deformations"]:
+                    idx = ef_section.find(section_name)
+                    if idx != -1:
+                        ef_section = ef_section[:idx]
+                        break
+                # Match individual float values (including negative)
+                ef_values = re.findall(r'[\s,](-?[\d.]+(?:[eE][+-]?\d+)?)[\s,\]]', ef_section)
+                if ef_values and len(ef_values) == len(self.connections):
+                    self.element_forces = [float(v) for v in ef_values]
+
+            # Parse element_stresses
+            es_start = text.find("element_stresses")
+            if es_start != -1:
+                es_section = text[es_start:]
+                # Limit section
+                for section_name in ["element_strains", "element_deformations"]:
+                    idx = es_section.find(section_name)
+                    if idx != -1:
+                        es_section = es_section[:idx]
+                        break
+                es_values = re.findall(r'[\s,](-?[\d.]+(?:[eE][+-]?\d+)?)[\s,\]]', es_section)
+                if es_values and len(es_values) == len(self.connections):
+                    self.element_stresses = [float(v) for v in es_values]
+
+            # Parse element_strains
+            estr_start = text.find("element_strains")
+            if estr_start != -1:
+                estr_section = text[estr_start:]
+                # Limit section
+                idx = estr_section.find("element_deformations")
+                if idx != -1:
+                    estr_section = estr_section[:idx]
+                estr_values = re.findall(r'[\s,](-?[\d.]+(?:[eE][+-]?\d+)?)[\s,\]]', estr_section)
+                if estr_values and len(estr_values) == len(self.connections):
+                    self.element_strains = [float(v) for v in estr_values]
+
+            # Parse element_deformations
+            edef_start = text.find("element_deformations")
+            if edef_start != -1:
+                edef_section = text[edef_start:]
+                edef_values = re.findall(r'[\s,](-?[\d.]+(?:[eE][+-]?\d+)?)[\s,\]]', edef_section)
+                if edef_values and len(edef_values) == len(self.connections):
+                    self.element_deformations = [float(v) for v in edef_values]
 
             self.node_count_changed.emit(len(self.nodes))
             self.connection_count_changed.emit(len(self.connections))

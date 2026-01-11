@@ -262,11 +262,11 @@
                 <item>
                  <widget class="QLabel" name="eModLabel">
                   <property name="text">
-                   <string>E:</string>
+                   <string>E (MPa):</string>
                   </property>
                   <property name="minimumSize">
                    <size>
-                    <width>20</width>
+                    <width>60</width>
                     <height>0</height>
                    </size>
                   </property>
@@ -277,9 +277,6 @@
                   <property name="text">
                    <string>210000</string>
                   </property>
-                  <property name="placeholderText">
-                   <string>MPa</string>
-                  </property>
                  </widget>
                 </item>
                </layout>
@@ -289,11 +286,11 @@
                 <item>
                  <widget class="QLabel" name="areaLabel">
                   <property name="text">
-                   <string>A:</string>
+                   <string>A (mm²):</string>
                   </property>
                   <property name="minimumSize">
                    <size>
-                    <width>20</width>
+                    <width>60</width>
                     <height>0</height>
                    </size>
                   </property>
@@ -303,9 +300,6 @@
                  <widget class="QLineEdit" name="areaEdit">
                   <property name="text">
                    <string>100</string>
-                  </property>
-                  <property name="placeholderText">
-                   <string>mm²</string>
                   </property>
                  </widget>
                 </item>
@@ -767,16 +761,26 @@
              </property>
              <layout class="QVBoxLayout" name="fieldVisLayout">
               <item>
-               <widget class="QCheckBox" name="showDispFieldCheckbox">
+               <widget class="QRadioButton" name="showNoneRadio">
                 <property name="text">
-                 <string>Displacements</string>
+                 <string>None</string>
+                </property>
+                <property name="checked">
+                 <bool>true</bool>
                 </property>
                </widget>
               </item>
               <item>
-               <widget class="QCheckBox" name="showForceFieldCheckbox">
+               <widget class="QRadioButton" name="showDispFieldRadio">
                 <property name="text">
-                 <string>Forces</string>
+                 <string>Displacements (mm)</string>
+                </property>
+               </widget>
+              </item>
+              <item>
+               <widget class="QRadioButton" name="showForceFieldRadio">
+                <property name="text">
+                 <string>Forces (N)</string>
                 </property>
                 <property name="enabled">
                  <bool>false</bool>
@@ -784,9 +788,9 @@
                </widget>
               </item>
               <item>
-               <widget class="QCheckBox" name="showStressFieldCheckbox">
+               <widget class="QRadioButton" name="showStressFieldRadio">
                 <property name="text">
-                 <string>Stresses</string>
+                 <string>Stresses (MPa)</string>
                 </property>
                 <property name="enabled">
                  <bool>false</bool>
@@ -794,9 +798,9 @@
                </widget>
               </item>
               <item>
-               <widget class="QCheckBox" name="showStrainFieldCheckbox">
+               <widget class="QRadioButton" name="showStrainFieldRadio">
                 <property name="text">
-                 <string>Strains</string>
+                 <string>Strains (-)</string>
                 </property>
                 <property name="enabled">
                  <bool>false</bool>

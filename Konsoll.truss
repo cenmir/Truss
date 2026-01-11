@@ -1,0 +1,43 @@
+# Node coordinates (x, y)
+coordinates = [
+    [440.0, 140.0],
+    [0.0, 140.0],
+    [0.0, 0.0],
+    [80.0, 0.0],
+    [320.0, 60.0],
+    [100.0, 80.0],
+    [320.0, 140.0],
+    [160.0, 140.0],
+    [200.0, 20.0]
+]
+
+# Connections / elements (node_i, node_j) - 1-based indexing
+connections = [
+    [3, 4],
+    [5, 1],
+    [2, 6],
+    [5, 7],
+    [2, 8],
+    [8, 7],
+    [7, 1],
+    [4, 6],
+    [6, 8],
+    [8, 9],
+    [4, 9],
+    [9, 5],
+    [5, 8],
+    [6, 9],
+    [6, 3]
+]
+
+# Boundary conditions (node_index, bc_x, bc_y) - 1-based indexing
+# None = free, 0 = fixed, other = prescribed displacement
+boundary_conditions = [
+    [2, 0.000000, 0.000000],
+    [3, 0.000000, None]
+]
+
+# Point loads (node_index, fx, fy) - 1-based indexing
+point_loads = [
+    [1, 0.000000, -500.000000]
+]

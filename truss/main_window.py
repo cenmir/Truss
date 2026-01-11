@@ -110,11 +110,12 @@ class MainWindow(QMainWindow):
         self.canvas.node_moved.connect(self._update_disp_fields_from_drag)
         self.dispAmpSlider.valueChanged.connect(self._on_disp_amp_changed)
 
-        # Field visualization
-        self.showDispFieldCheckbox.toggled.connect(self.canvas.set_show_displacement_field)
-        self.showForceFieldCheckbox.toggled.connect(self.canvas.set_show_force_field)
-        self.showStressFieldCheckbox.toggled.connect(self.canvas.set_show_stress_field)
-        self.showStrainFieldCheckbox.toggled.connect(self.canvas.set_show_strain_field)
+        # Field visualization (radio buttons)
+        self.showNoneRadio.toggled.connect(self._on_field_vis_changed)
+        self.showDispFieldRadio.toggled.connect(self._on_field_vis_changed)
+        self.showForceFieldRadio.toggled.connect(self._on_field_vis_changed)
+        self.showStressFieldRadio.toggled.connect(self._on_field_vis_changed)
+        self.showStrainFieldRadio.toggled.connect(self._on_field_vis_changed)
 
         # Boundary condition controls
         self.bcModeBtn.clicked.connect(self._toggle_bc_mode)
@@ -299,7 +300,18 @@ class MainWindow(QMainWindow):
             with open(file_path, "r") as f:
                 text = f.read()
 
-            if self.canvas.import_from_text(text):
+            # Temporarily disconnect invalidation signals during import
+            # to preserve solver results from the file
+            self.canvas.node_count_changed.disconnect(self._invalidate_solution)
+            self.canvas.connection_count_changed.disconnect(self._invalidate_solution)
+
+            success = self.canvas.import_from_text(text)
+
+            # Reconnect invalidation signals
+            self.canvas.node_count_changed.connect(self._invalidate_solution)
+            self.canvas.connection_count_changed.connect(self._invalidate_solution)
+
+            if success:
                 # Save imported state for reset functionality
                 self.imported_state = self.canvas.save_state_snapshot()
                 self.resetBtn.setEnabled(True)
@@ -307,9 +319,16 @@ class MainWindow(QMainWindow):
                 n = len(self.canvas.nodes)
                 c = len(self.canvas.connections)
                 has_disp = self.canvas.has_displacements()
+                has_solver_results = self.canvas.element_forces is not None
                 msg = f"Data imported successfully!\n\nNodes: {n}\nConnections: {c}"
                 if has_disp:
                     msg += "\nDisplacements: Yes"
+                if has_solver_results:
+                    msg += "\nSolver results: Yes"
+                    # Enable field visualization radio buttons
+                    self.showForceFieldRadio.setEnabled(True)
+                    self.showStressFieldRadio.setEnabled(True)
+                    self.showStrainFieldRadio.setEnabled(True)
                 QMessageBox.information(self, "Import", msg)
             else:
                 QMessageBox.warning(
@@ -613,17 +632,36 @@ class MainWindow(QMainWindow):
         # Update UI
         self._update_load_ui()
 
+    def _on_field_vis_changed(self, checked: bool):
+        """Handle field visualization radio button changes"""
+        if not checked:
+            return  # Only respond to the newly checked button
+
+        # Clear all field visualizations
+        self.canvas.set_show_displacement_field(False)
+        self.canvas.set_show_force_field(False)
+        self.canvas.set_show_stress_field(False)
+        self.canvas.set_show_strain_field(False)
+
+        # Enable the selected visualization
+        if self.showDispFieldRadio.isChecked():
+            self.canvas.set_show_displacement_field(True)
+        elif self.showForceFieldRadio.isChecked():
+            self.canvas.set_show_force_field(True)
+        elif self.showStressFieldRadio.isChecked():
+            self.canvas.set_show_stress_field(True)
+        elif self.showStrainFieldRadio.isChecked():
+            self.canvas.set_show_strain_field(True)
+
     def _invalidate_solution(self, _value=None):
         """Invalidate the current solution when structure changes"""
         self.solver = TrussSolver()
         self.canvas.clear_solver_results()
-        # Disable and uncheck field visualization checkboxes
-        self.showForceFieldCheckbox.setEnabled(False)
-        self.showForceFieldCheckbox.setChecked(False)
-        self.showStressFieldCheckbox.setEnabled(False)
-        self.showStressFieldCheckbox.setChecked(False)
-        self.showStrainFieldCheckbox.setEnabled(False)
-        self.showStrainFieldCheckbox.setChecked(False)
+        # Disable field visualization radio buttons and reset to None
+        self.showForceFieldRadio.setEnabled(False)
+        self.showStressFieldRadio.setEnabled(False)
+        self.showStrainFieldRadio.setEnabled(False)
+        self.showNoneRadio.setChecked(True)
         self._update_solver_status()
 
     def _update_solver_status(self):
@@ -742,10 +780,10 @@ class MainWindow(QMainWindow):
                 results.reactions
             )
 
-            # Enable field visualization checkboxes
-            self.showForceFieldCheckbox.setEnabled(True)
-            self.showStressFieldCheckbox.setEnabled(True)
-            self.showStrainFieldCheckbox.setEnabled(True)
+            # Enable field visualization radio buttons
+            self.showForceFieldRadio.setEnabled(True)
+            self.showStressFieldRadio.setEnabled(True)
+            self.showStrainFieldRadio.setEnabled(True)
 
             self._update_solver_status()
             self._update_status()
