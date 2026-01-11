@@ -10,6 +10,44 @@ from PyQt6.QtCore import Qt, QPointF, pyqtSignal
 from PyQt6.QtGui import QPainter, QPen, QBrush, QColor, QMouseEvent, QWheelEvent, QTransform, QFont, QFontMetrics
 
 
+def jet_colormap(value: float, vmin: float, vmax: float) -> QColor:
+    """
+    Map a value to a color using the jet colormap.
+
+    Args:
+        value: The value to map
+        vmin: Minimum value (maps to blue)
+        vmax: Maximum value (maps to red)
+
+    Returns:
+        QColor with the mapped color
+    """
+    if vmax == vmin:
+        t = 0.5
+    else:
+        t = max(0.0, min(1.0, (value - vmin) / (vmax - vmin)))
+
+    # Jet colormap: blue -> cyan -> green -> yellow -> red
+    if t < 0.25:
+        r = 0
+        g = int(255 * (t / 0.25))
+        b = 255
+    elif t < 0.5:
+        r = 0
+        g = 255
+        b = int(255 * (1 - (t - 0.25) / 0.25))
+    elif t < 0.75:
+        r = int(255 * ((t - 0.5) / 0.25))
+        g = 255
+        b = 0
+    else:
+        r = 255
+        g = int(255 * (1 - (t - 0.75) / 0.25))
+        b = 0
+
+    return QColor(r, g, b)
+
+
 class HistoryManager:
     """Manages undo/redo history with a maximum size"""
 
@@ -155,6 +193,16 @@ class CanvasWidget(QWidget):
 
         # Field visualization settings
         self.show_displacement_field = False
+        self.show_force_field = False
+        self.show_stress_field = False
+        self.show_strain_field = False
+
+        # Element results from solver (populated after solution)
+        self.element_forces: list[float] | None = None
+        self.element_stresses: list[float] | None = None
+        self.element_strains: list[float] | None = None
+        self.element_deformations: list[float] | None = None
+        self.nodal_reactions: list[tuple[float, float]] | None = None
 
         # Boundary conditions: dict of node_idx -> (bc_x, bc_y)
         # None = free, 0.0 = fixed, other float = prescribed displacement
@@ -396,6 +444,44 @@ class CanvasWidget(QWidget):
         self.show_displacement_field = show
         self.update()
 
+    def set_show_force_field(self, show: bool):
+        """Toggle showing force values on elements"""
+        self.show_force_field = show
+        self.update()
+
+    def set_show_stress_field(self, show: bool):
+        """Toggle showing stress values on elements"""
+        self.show_stress_field = show
+        self.update()
+
+    def set_show_strain_field(self, show: bool):
+        """Toggle showing strain values on elements"""
+        self.show_strain_field = show
+        self.update()
+
+    def set_solver_results(self,
+                           element_forces: list,
+                           element_stresses: list,
+                           element_strains: list,
+                           element_deformations: list,
+                           nodal_reactions: list):
+        """Store solver results for visualization"""
+        self.element_forces = list(element_forces)
+        self.element_stresses = list(element_stresses)
+        self.element_strains = list(element_strains)
+        self.element_deformations = list(element_deformations)
+        self.nodal_reactions = [(r[0], r[1]) for r in nodal_reactions]
+        self.update()
+
+    def clear_solver_results(self):
+        """Clear stored solver results"""
+        self.element_forces = None
+        self.element_stresses = None
+        self.element_strains = None
+        self.element_deformations = None
+        self.nodal_reactions = None
+        self.update()
+
     def set_show_element_numbers(self, show: bool):
         """Toggle showing element numbers"""
         self.show_element_numbers = show
@@ -497,8 +583,27 @@ class CanvasWidget(QWidget):
             for x, y in self.original_positions:
                 painter.drawEllipse(QPointF(x, y), 4, 4)
 
+        # Determine if we should color elements by stress/force
+        use_stress_coloring = self.show_stress_field and self.element_stresses is not None
+        use_force_coloring = self.show_force_field and self.element_forces is not None
+        use_strain_coloring = self.show_strain_field and self.element_strains is not None
+
+        # Get value range for coloring
+        if use_stress_coloring:
+            values = self.element_stresses
+            vmin, vmax = min(values), max(values)
+        elif use_force_coloring:
+            values = self.element_forces
+            vmin, vmax = min(values), max(values)
+        elif use_strain_coloring:
+            values = self.element_strains
+            vmin, vmax = min(values), max(values)
+        else:
+            values = None
+            vmin, vmax = 0, 1
+
         # Draw connections
-        for idx1, idx2 in self.connections:
+        for iel, (idx1, idx2) in enumerate(self.connections):
             if idx1 < len(self.nodes) and idx2 < len(self.nodes):
                 node1 = self.nodes[idx1]
                 node2 = self.nodes[idx2]
@@ -506,6 +611,10 @@ class CanvasWidget(QWidget):
                 # Highlight hovered edge in connect mode
                 if self.mode == Mode.CONNECT and self.hovered_edge == (idx1, idx2):
                     pen = QPen(QColor(255, 0, 0), 4)  # Red, thicker
+                elif values is not None and iel < len(values):
+                    # Use colormap for stress/force/strain
+                    color = jet_colormap(values[iel], vmin, vmax)
+                    pen = QPen(color, 4)  # Thicker for visibility
                 else:
                     pen = QPen(QColor(128, 128, 128), 2)
 
@@ -1453,6 +1562,12 @@ class CanvasWidget(QWidget):
         self.show_undeformed = False
         self.boundary_conditions.clear()
         self.point_loads.clear()
+        # Clear solver results
+        self.element_forces = None
+        self.element_stresses = None
+        self.element_strains = None
+        self.element_deformations = None
+        self.nodal_reactions = None
         # Reset view (keep origin centered)
         self.zoom_level = 1.0
         self.pan_offset = QPointF(self.width() / 2, self.height() / 2)

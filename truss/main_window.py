@@ -9,6 +9,7 @@ from PyQt6.QtGui import QDoubleValidator
 from PyQt6 import uic
 
 from truss.canvas_widget import CanvasWidget, Mode
+from truss.solver import TrussSolver, TrussSolverError
 
 
 class MainWindow(QMainWindow):
@@ -44,6 +45,15 @@ class MainWindow(QMainWindow):
         self.loadModeBtn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.applyLoadBtn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.clearLoadBtn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.computeStiffnessBtn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.computeDisplacementsBtn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+
+        # Solver instance
+        self.solver = TrussSolver()
+
+        # Setup material property validators
+        self.eModEdit.setValidator(QDoubleValidator(0.0, 1e12, 2))
+        self.areaEdit.setValidator(QDoubleValidator(0.0, 1e12, 2))
 
         # Setup displacement edit validators
         self.dispXEdit.setValidator(QDoubleValidator())
@@ -102,6 +112,9 @@ class MainWindow(QMainWindow):
 
         # Field visualization
         self.showDispFieldCheckbox.toggled.connect(self.canvas.set_show_displacement_field)
+        self.showForceFieldCheckbox.toggled.connect(self.canvas.set_show_force_field)
+        self.showStressFieldCheckbox.toggled.connect(self.canvas.set_show_stress_field)
+        self.showStrainFieldCheckbox.toggled.connect(self.canvas.set_show_strain_field)
 
         # Boundary condition controls
         self.bcModeBtn.clicked.connect(self._toggle_bc_mode)
@@ -114,6 +127,14 @@ class MainWindow(QMainWindow):
         self.applyLoadBtn.clicked.connect(self._apply_point_load)
         self.clearLoadBtn.clicked.connect(self._clear_point_load)
         self.canvas.selection_changed.connect(self._update_load_ui)
+
+        # Solver controls
+        self.computeStiffnessBtn.clicked.connect(self._compute_stiffness)
+        self.computeDisplacementsBtn.clicked.connect(self._compute_displacements)
+
+        # Invalidate solution when structure changes
+        self.canvas.node_count_changed.connect(self._invalidate_solution)
+        self.canvas.connection_count_changed.connect(self._invalidate_solution)
 
     def keyPressEvent(self, event):
         key = event.key()
@@ -591,3 +612,160 @@ class MainWindow(QMainWindow):
 
         # Update UI
         self._update_load_ui()
+
+    def _invalidate_solution(self, _value=None):
+        """Invalidate the current solution when structure changes"""
+        self.solver = TrussSolver()
+        self.canvas.clear_solver_results()
+        # Disable and uncheck field visualization checkboxes
+        self.showForceFieldCheckbox.setEnabled(False)
+        self.showForceFieldCheckbox.setChecked(False)
+        self.showStressFieldCheckbox.setEnabled(False)
+        self.showStressFieldCheckbox.setChecked(False)
+        self.showStrainFieldCheckbox.setEnabled(False)
+        self.showStrainFieldCheckbox.setChecked(False)
+        self._update_solver_status()
+
+    def _update_solver_status(self):
+        """Update solver status labels"""
+        if self.solver.stiffness_computed:
+            self.stiffnessStatusLabel.setText("Stiffness: Computed")
+            self.stiffnessStatusLabel.setStyleSheet("color: green;")
+            self.computeDisplacementsBtn.setEnabled(True)
+        else:
+            self.stiffnessStatusLabel.setText("Stiffness: Not computed")
+            self.stiffnessStatusLabel.setStyleSheet("color: gray;")
+            self.computeDisplacementsBtn.setEnabled(False)
+
+        if self.solver.solution_computed:
+            self.displacementsStatusLabel.setText("Displacements: Computed")
+            self.displacementsStatusLabel.setStyleSheet("color: green;")
+        else:
+            self.displacementsStatusLabel.setText("Displacements: Not computed")
+            self.displacementsStatusLabel.setStyleSheet("color: gray;")
+
+    def _compute_stiffness(self):
+        """Compute the global stiffness matrix"""
+        # Get nodes and elements from canvas
+        nodes = [(n.x, n.y) for n in self.canvas.nodes]
+        elements = list(self.canvas.connections)
+
+        if len(nodes) < 2:
+            QMessageBox.warning(
+                self,
+                "Cannot Compute",
+                "Need at least 2 nodes to compute stiffness matrix."
+            )
+            return
+
+        if len(elements) < 1:
+            QMessageBox.warning(
+                self,
+                "Cannot Compute",
+                "Need at least 1 element to compute stiffness matrix."
+            )
+            return
+
+        # Get material properties
+        try:
+            E = float(self.eModEdit.text()) if self.eModEdit.text() else 210000.0
+            A = float(self.areaEdit.text()) if self.areaEdit.text() else 100.0
+        except ValueError:
+            QMessageBox.warning(
+                self,
+                "Invalid Input",
+                "Please enter valid numbers for E and A."
+            )
+            return
+
+        # Set up solver
+        self.solver.set_geometry(nodes, elements)
+        self.solver.set_material(E, A)
+
+        try:
+            self.solver.compute_stiffness_matrix()
+            self._update_solver_status()
+        except TrussSolverError as e:
+            QMessageBox.critical(
+                self,
+                "Solver Error",
+                str(e)
+            )
+
+    def _compute_displacements(self):
+        """Compute displacements from loads and boundary conditions"""
+        if not self.solver.stiffness_computed:
+            QMessageBox.warning(
+                self,
+                "Cannot Compute",
+                "Please compute stiffness matrix first."
+            )
+            return
+
+        # Check for boundary conditions
+        if not self.canvas.boundary_conditions:
+            QMessageBox.warning(
+                self,
+                "Cannot Compute",
+                "No boundary conditions defined. "
+                "Please set at least 3 DOF constraints to prevent rigid body motion."
+            )
+            return
+
+        # Check for loads
+        if not self.canvas.point_loads:
+            QMessageBox.warning(
+                self,
+                "Cannot Compute",
+                "No point loads defined. Please apply at least one load."
+            )
+            return
+
+        try:
+            results = self.solver.solve(
+                self.canvas.boundary_conditions,
+                self.canvas.point_loads
+            )
+
+            # Update canvas with computed displacements
+            displacements = [(d[0], d[1]) for d in results.displacements]
+            self.canvas.displacements = displacements
+            self.canvas.original_positions = [(n.x, n.y) for n in self.canvas.nodes]
+            self.canvas.displacements_changed.emit(True)
+
+            # Store element results for visualization
+            self.canvas.set_solver_results(
+                results.element_forces,
+                results.element_stresses,
+                results.element_strains,
+                results.element_deformations,
+                results.reactions
+            )
+
+            # Enable field visualization checkboxes
+            self.showForceFieldCheckbox.setEnabled(True)
+            self.showStressFieldCheckbox.setEnabled(True)
+            self.showStrainFieldCheckbox.setEnabled(True)
+
+            self._update_solver_status()
+            self._update_status()
+
+            # Show summary
+            max_disp = max(
+                (d[0]**2 + d[1]**2)**0.5 for d in displacements
+            )
+            max_stress = max(abs(s) for s in results.element_stresses)
+            QMessageBox.information(
+                self,
+                "Solution Complete",
+                f"Displacements computed successfully.\n"
+                f"Maximum displacement: {max_disp:.4f}\n"
+                f"Maximum stress: {max_stress:.2f}"
+            )
+
+        except TrussSolverError as e:
+            QMessageBox.critical(
+                self,
+                "Solver Error",
+                str(e)
+            )

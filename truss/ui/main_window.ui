@@ -252,6 +252,115 @@
           </attribute>
           <layout class="QVBoxLayout" name="preTabLayout">
            <item>
+            <widget class="QGroupBox" name="materialGroup">
+             <property name="title">
+              <string>Material Properties</string>
+             </property>
+             <layout class="QVBoxLayout" name="materialLayout">
+              <item>
+               <layout class="QHBoxLayout" name="eModLayout">
+                <item>
+                 <widget class="QLabel" name="eModLabel">
+                  <property name="text">
+                   <string>E:</string>
+                  </property>
+                  <property name="minimumSize">
+                   <size>
+                    <width>20</width>
+                    <height>0</height>
+                   </size>
+                  </property>
+                 </widget>
+                </item>
+                <item>
+                 <widget class="QLineEdit" name="eModEdit">
+                  <property name="text">
+                   <string>210000</string>
+                  </property>
+                  <property name="placeholderText">
+                   <string>MPa</string>
+                  </property>
+                 </widget>
+                </item>
+               </layout>
+              </item>
+              <item>
+               <layout class="QHBoxLayout" name="areaLayout">
+                <item>
+                 <widget class="QLabel" name="areaLabel">
+                  <property name="text">
+                   <string>A:</string>
+                  </property>
+                  <property name="minimumSize">
+                   <size>
+                    <width>20</width>
+                    <height>0</height>
+                   </size>
+                  </property>
+                 </widget>
+                </item>
+                <item>
+                 <widget class="QLineEdit" name="areaEdit">
+                  <property name="text">
+                   <string>100</string>
+                  </property>
+                  <property name="placeholderText">
+                   <string>mm²</string>
+                  </property>
+                 </widget>
+                </item>
+               </layout>
+              </item>
+             </layout>
+            </widget>
+           </item>
+           <item>
+            <widget class="QGroupBox" name="solverGroup">
+             <property name="title">
+              <string>Solver</string>
+             </property>
+             <layout class="QVBoxLayout" name="solverLayout">
+              <item>
+               <widget class="QPushButton" name="computeStiffnessBtn">
+                <property name="text">
+                 <string>Compute Stiffness</string>
+                </property>
+               </widget>
+              </item>
+              <item>
+               <widget class="QLabel" name="stiffnessStatusLabel">
+                <property name="text">
+                 <string>Stiffness: Not computed</string>
+                </property>
+                <property name="styleSheet">
+                 <string>color: gray;</string>
+                </property>
+               </widget>
+              </item>
+              <item>
+               <widget class="QPushButton" name="computeDisplacementsBtn">
+                <property name="text">
+                 <string>Compute Displacements</string>
+                </property>
+                <property name="enabled">
+                 <bool>false</bool>
+                </property>
+               </widget>
+              </item>
+              <item>
+               <widget class="QLabel" name="displacementsStatusLabel">
+                <property name="text">
+                 <string>Displacements: Not computed</string>
+                </property>
+                <property name="styleSheet">
+                 <string>color: gray;</string>
+                </property>
+               </widget>
+              </item>
+             </layout>
+            </widget>
+           </item>
+           <item>
             <widget class="QGroupBox" name="manualDispGroup">
              <property name="title">
               <string>Manual Displacement</string>
