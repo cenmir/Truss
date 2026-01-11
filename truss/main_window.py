@@ -36,6 +36,12 @@ class MainWindow(QMainWindow):
         self.importBtn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.clearBtn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.resetBtn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.manualDispModeBtn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.applyDispBtn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+
+        # Setup displacement edit validators
+        self.dispXEdit.setValidator(QDoubleValidator())
+        self.dispYEdit.setValidator(QDoubleValidator())
 
         # State for reset functionality
         self.imported_state: dict | None = None
@@ -71,11 +77,21 @@ class MainWindow(QMainWindow):
         self.canvas.mode_changed.connect(self._update_mode_display)
         self.canvas.grid_toggled.connect(self._on_grid_toggled)
         self.canvas.displacements_changed.connect(self._on_displacements_changed)
+        self.canvas.node_moved.connect(self._update_status)
 
         # Displacement controls
         self.scaleSlider.valueChanged.connect(self._on_scale_slider_changed)
         self.scaleEdit.editingFinished.connect(self._on_scale_edit_changed)
         self.showUndeformedCheckbox.toggled.connect(self.canvas.set_show_undeformed)
+
+        # Manual displacement controls
+        self.manualDispModeBtn.clicked.connect(self._toggle_manual_disp_mode)
+        self.applyDispBtn.clicked.connect(self._apply_manual_displacement)
+        self.canvas.node_moved.connect(self._update_disp_fields_from_drag)
+        self.dispAmpSlider.valueChanged.connect(self._on_disp_amp_changed)
+
+        # Field visualization
+        self.showDispFieldCheckbox.toggled.connect(self.canvas.set_show_displacement_field)
 
     def keyPressEvent(self, event):
         key = event.key()
@@ -129,6 +145,7 @@ class MainWindow(QMainWindow):
         # Update button states
         self.drawModeBtn.setChecked(mode == Mode.DRAW)
         self.connectModeBtn.setChecked(mode == Mode.CONNECT)
+        self.manualDispModeBtn.setChecked(mode == Mode.MANUAL_DISP)
 
         # Update label
         if mode == Mode.DRAW:
@@ -137,6 +154,9 @@ class MainWindow(QMainWindow):
         elif mode == Mode.CONNECT:
             self.modeLabel.setText("Mode: CONNECT")
             self.modeLabel.setStyleSheet("color: blue; font-weight: bold;")
+        elif mode == Mode.MANUAL_DISP:
+            self.modeLabel.setText("Mode: DISP EDIT")
+            self.modeLabel.setStyleSheet("color: purple; font-weight: bold;")
         else:
             self.modeLabel.setText("Mode: Normal")
             self.modeLabel.setStyleSheet("color: green; font-weight: bold;")
@@ -144,6 +164,7 @@ class MainWindow(QMainWindow):
     def _on_selection_changed(self, has_selection: bool):
         self.deleteNodeBtn.setEnabled(has_selection)
         self._update_status()
+        self._update_manual_disp_ui()
 
     def _on_grid_toggled(self, visible: bool):
         self.showGridCheckbox.setChecked(visible)
@@ -276,3 +297,90 @@ class MainWindow(QMainWindow):
             self.canvas.restore_state_snapshot(self.imported_state)
             # Reset displacement slider
             self.scaleSlider.setValue(0)
+
+    def _toggle_manual_disp_mode(self):
+        """Toggle manual displacement editing mode"""
+        if self.canvas.mode == Mode.MANUAL_DISP:
+            self.canvas.set_mode(Mode.NORMAL)
+        else:
+            # Initialize the amplification slider and apply scale when entering manual mode
+            scale = self.dispAmpSlider.value() / 10.0
+            self.canvas.set_mode(Mode.MANUAL_DISP)
+            self.canvas.set_displacement_scale(scale)
+
+    def _update_manual_disp_ui(self):
+        """Update manual displacement UI based on current selection"""
+        node_info = self.canvas.get_selected_node_info()
+        in_manual_mode = self.canvas.mode == Mode.MANUAL_DISP
+
+        if node_info and in_manual_mode:
+            # Single node selected in manual mode - enable editing
+            self.selectedNodeLabel.setText(f"Node {node_info['index']}")
+            self.dispXEdit.setEnabled(True)
+            self.dispYEdit.setEnabled(True)
+            self.applyDispBtn.setEnabled(True)
+
+            # Show current displacement values
+            dx = node_info.get('dx', 0.0)
+            dy = node_info.get('dy', 0.0)
+            self.dispXEdit.setText(f"{dx:.6f}")
+            self.dispYEdit.setText(f"{dy:.6f}")
+        else:
+            # No single node selected or not in manual mode
+            self.selectedNodeLabel.setText("No node selected")
+            self.dispXEdit.setEnabled(False)
+            self.dispYEdit.setEnabled(False)
+            self.applyDispBtn.setEnabled(False)
+            self.dispXEdit.clear()
+            self.dispYEdit.clear()
+
+    def _apply_manual_displacement(self):
+        """Apply entered displacement values to selected node"""
+        node_info = self.canvas.get_selected_node_info()
+        if not node_info:
+            return
+
+        try:
+            dx = float(self.dispXEdit.text()) if self.dispXEdit.text() else 0.0
+            dy = float(self.dispYEdit.text()) if self.dispYEdit.text() else 0.0
+        except ValueError:
+            return
+
+        self.canvas.set_node_displacement(node_info['index'], dx, dy)
+        self._update_status()
+
+    def _update_disp_fields_from_drag(self):
+        """Update displacement fields when node is dragged in manual mode"""
+        if self.canvas.mode != Mode.MANUAL_DISP:
+            return
+
+        node_info = self.canvas.get_selected_node_info()
+        if not node_info:
+            return
+
+        # Calculate displacement from drag
+        idx = node_info['index']
+        if self.canvas.original_positions and idx < len(self.canvas.original_positions):
+            ox, oy = self.canvas.original_positions[idx]
+            node = self.canvas.nodes[idx]
+            # Current position - original position = total displacement at current scale
+            # But we want the raw displacement, so divide by scale
+            scale = self.canvas.displacement_scale if self.canvas.displacement_scale != 0 else 1.0
+            dx = (node.x - ox) / scale
+            dy = (node.y - oy) / scale
+
+            # Update the displacement field
+            self.canvas.displacements[idx] = (dx, dy)
+
+            # Update the text fields
+            self.dispXEdit.setText(f"{dx:.6f}")
+            self.dispYEdit.setText(f"{dy:.6f}")
+
+    def _on_disp_amp_changed(self, value: int):
+        """Handle amplification slider change in manual displacement mode"""
+        # Slider value 1-100 maps to scale 0.1-10.0
+        scale = value / 10.0
+        self.dispScaleLabel.setText(f"Amplification: {scale:.1f}")
+
+        if self.canvas.mode == Mode.MANUAL_DISP:
+            self.canvas.set_displacement_scale(scale)

@@ -64,6 +64,7 @@ class Mode(Enum):
     NORMAL = auto()
     DRAW = auto()
     CONNECT = auto()
+    MANUAL_DISP = auto()  # Mode for editing displacements manually
 
 
 class Node:
@@ -92,6 +93,7 @@ class CanvasWidget(QWidget):
     grid_toggled = pyqtSignal(bool)  # Emitted when grid visibility changes
     displacements_changed = pyqtSignal(bool)  # True if displacements available
     history_changed = pyqtSignal(bool, bool)  # (can_undo, can_redo)
+    node_moved = pyqtSignal()  # Emitted when nodes are being dragged
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -134,16 +136,23 @@ class CanvasWidget(QWidget):
         self.displacement_scale = 0.0  # Current scale factor
         self.show_undeformed = False  # Show original structure
 
+        # Manual displacement mode state
+        self._pre_manual_positions: list[tuple[float, float]] | None = None  # Positions before entering manual mode
+
         # View transformation (zoom and pan)
         self.zoom_level = 1.0
         self.pan_offset = QPointF(0, 0)
         self.panning = False
         self.pan_start: QPointF | None = None
         self.pan_start_offset: QPointF | None = None
+        self._initial_center_done = False  # Track if we've centered the view on first show
 
         # Number display settings
         self.show_node_numbers = False
         self.show_element_numbers = False
+
+        # Field visualization settings
+        self.show_displacement_field = False
 
         # Make canvas focusable
         self.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
@@ -152,12 +161,19 @@ class CanvasWidget(QWidget):
         self.setStyleSheet("background-color: white;")
 
     def set_mode(self, mode: Mode):
-        # Clear previous state
-        for idx in self.selected_nodes:
-            if idx < len(self.nodes):
-                self.nodes[idx].selected = False
-        self.selected_nodes.clear()
-        self.selection_changed.emit(False)
+        old_mode = self.mode
+
+        # If exiting manual displacement mode, restore original positions
+        if old_mode == Mode.MANUAL_DISP and mode != Mode.MANUAL_DISP:
+            self._exit_manual_disp_mode()
+
+        # Clear previous state (but keep selection in MANUAL_DISP mode)
+        if mode != Mode.MANUAL_DISP:
+            for idx in self.selected_nodes:
+                if idx < len(self.nodes):
+                    self.nodes[idx].selected = False
+            self.selected_nodes.clear()
+            self.selection_changed.emit(False)
 
         if self.connect_first_node is not None:
             self.nodes[self.connect_first_node].marked_for_connect = False
@@ -180,11 +196,35 @@ class CanvasWidget(QWidget):
             self.setCursor(Qt.CursorShape.CrossCursor)
         elif mode == Mode.CONNECT:
             self.setCursor(Qt.CursorShape.PointingHandCursor)
+        elif mode == Mode.MANUAL_DISP:
+            self.setCursor(Qt.CursorShape.PointingHandCursor)
+            self._enter_manual_disp_mode()
         else:
             self.setCursor(Qt.CursorShape.ArrowCursor)
 
         self.mode_changed.emit(mode)
         self.update()
+
+    def _enter_manual_disp_mode(self):
+        """Save current positions and setup for manual displacement editing"""
+        # Save current node positions so we can restore them on exit
+        self._pre_manual_positions = [(n.x, n.y) for n in self.nodes]
+        # Ensure displacements exist
+        self.ensure_displacements()
+        # Apply current displacement scale to show deformed shape
+        if self.displacement_scale > 0:
+            self.set_displacement_scale(self.displacement_scale)
+
+    def _exit_manual_disp_mode(self):
+        """Restore nodes to their original (undeformed) positions"""
+        if self._pre_manual_positions:
+            for i, (x, y) in enumerate(self._pre_manual_positions):
+                if i < len(self.nodes):
+                    self.nodes[i].x = x
+                    self.nodes[i].y = y
+            self._pre_manual_positions = None
+        # Reset displacement scale to 0 (show undeformed)
+        self.displacement_scale = 0.0
 
     # Legacy methods for compatibility
     @property
@@ -217,6 +257,32 @@ class CanvasWidget(QWidget):
 
     def has_displacements(self) -> bool:
         return self.displacements is not None and len(self.displacements) == len(self.nodes)
+
+    def ensure_displacements(self):
+        """Ensure displacement arrays exist, initializing with zeros if needed"""
+        if self.displacements is None or len(self.displacements) != len(self.nodes):
+            self.displacements = [(0.0, 0.0) for _ in self.nodes]
+            self.original_positions = [(n.x, n.y) for n in self.nodes]
+            self.displacement_scale = 1.0  # Default to scale 1 for manual mode
+            self.displacements_changed.emit(True)
+
+    def set_node_displacement(self, node_idx: int, dx: float, dy: float):
+        """Set displacement for a specific node"""
+        self.ensure_displacements()
+        if 0 <= node_idx < len(self.displacements):
+            self.displacements[node_idx] = (dx, dy)
+            # Update node position based on current scale
+            if self.original_positions and node_idx < len(self.original_positions):
+                ox, oy = self.original_positions[node_idx]
+                self.nodes[node_idx].x = ox + self.displacement_scale * dx
+                self.nodes[node_idx].y = oy + self.displacement_scale * dy
+            self.update()
+
+    def get_node_displacement(self, node_idx: int) -> tuple[float, float] | None:
+        """Get displacement for a specific node"""
+        if self.displacements and 0 <= node_idx < len(self.displacements):
+            return self.displacements[node_idx]
+        return None
 
     def get_selected_node_info(self) -> dict | None:
         """Get info for single selected node, or None if 0 or multiple selected"""
@@ -261,6 +327,11 @@ class CanvasWidget(QWidget):
         self.show_node_numbers = show
         self.update()
 
+    def set_show_displacement_field(self, show: bool):
+        """Toggle showing displacement arrows at nodes"""
+        self.show_displacement_field = show
+        self.update()
+
     def set_show_element_numbers(self, show: bool):
         """Toggle showing element numbers"""
         self.show_element_numbers = show
@@ -274,29 +345,39 @@ class CanvasWidget(QWidget):
         return x, y
 
     def screen_to_world(self, screen_x: float, screen_y: float) -> tuple[float, float]:
-        """Convert screen coordinates to world coordinates"""
+        """Convert screen coordinates to world coordinates (Y-axis flipped: positive Y is up)"""
         world_x = (screen_x - self.pan_offset.x()) / self.zoom_level
-        world_y = (screen_y - self.pan_offset.y()) / self.zoom_level
+        # Flip Y: screen Y increases downward, world Y increases upward
+        world_y = -(screen_y - self.pan_offset.y()) / self.zoom_level
         return world_x, world_y
 
     def world_to_screen(self, world_x: float, world_y: float) -> tuple[float, float]:
-        """Convert world coordinates to screen coordinates"""
+        """Convert world coordinates to screen coordinates (Y-axis flipped: positive Y is up)"""
         screen_x = world_x * self.zoom_level + self.pan_offset.x()
-        screen_y = world_y * self.zoom_level + self.pan_offset.y()
+        # Flip Y: world Y increases upward, screen Y increases downward
+        screen_y = -world_y * self.zoom_level + self.pan_offset.y()
         return screen_x, screen_y
 
     def get_view_transform(self) -> QTransform:
-        """Get the current view transformation matrix"""
+        """Get the current view transformation matrix (Y-axis flipped)"""
         transform = QTransform()
         transform.translate(self.pan_offset.x(), self.pan_offset.y())
-        transform.scale(self.zoom_level, self.zoom_level)
+        transform.scale(self.zoom_level, -self.zoom_level)  # Negative Y scale flips the axis
         return transform
 
     def reset_view(self):
-        """Reset zoom and pan to default"""
+        """Reset zoom and pan to default (origin centered)"""
         self.zoom_level = 1.0
-        self.pan_offset = QPointF(0, 0)
+        self.pan_offset = QPointF(self.width() / 2, self.height() / 2)
         self.update()
+
+    def showEvent(self, event):
+        """Handle widget being shown - center origin on first show"""
+        super().showEvent(event)
+        if not self._initial_center_done:
+            # Center the origin in the canvas
+            self.pan_offset = QPointF(self.width() / 2, self.height() / 2)
+            self._initial_center_done = True
 
     def paintEvent(self, event):
         painter = QPainter(self)
@@ -319,11 +400,15 @@ class CanvasWidget(QWidget):
             world_x1, world_y1 = self.screen_to_world(0, 0)
             world_x2, world_y2 = self.screen_to_world(self.width(), self.height())
 
+            # Ensure correct ordering (Y is flipped, so y1 > y2)
+            min_x, max_x = min(world_x1, world_x2), max(world_x1, world_x2)
+            min_y, max_y = min(world_y1, world_y2), max(world_y1, world_y2)
+
             # Snap to grid lines
-            start_x = int(world_x1 // self.grid_size) * self.grid_size
-            end_x = int(world_x2 // self.grid_size + 1) * self.grid_size
-            start_y = int(world_y1 // self.grid_size) * self.grid_size
-            end_y = int(world_y2 // self.grid_size + 1) * self.grid_size
+            start_x = int(min_x // self.grid_size) * self.grid_size
+            end_x = int(max_x // self.grid_size + 1) * self.grid_size
+            start_y = int(min_y // self.grid_size) * self.grid_size
+            end_y = int(max_y // self.grid_size + 1) * self.grid_size
 
             # Vertical lines
             for x in range(start_x, end_x + 1, self.grid_size):
@@ -437,6 +522,10 @@ class CanvasWidget(QWidget):
         if self.show_element_numbers:
             self._draw_element_numbers(painter)
 
+        # Draw displacement field (arrows showing displacement at each node)
+        if self.show_displacement_field and self.has_displacements():
+            self._draw_displacement_field(painter)
+
     def mousePressEvent(self, event: QMouseEvent):
         screen_x, screen_y = event.position().x(), event.position().y()
 
@@ -479,7 +568,7 @@ class CanvasWidget(QWidget):
         # Convert to world coordinates
         x, y = self.screen_to_world(screen_x, screen_y)
 
-        if self.mode == Mode.NORMAL:
+        if self.mode in (Mode.NORMAL, Mode.MANUAL_DISP):
             if self.dragging and self.selected_nodes:
                 # Group drag (in world coordinates)
                 sx, sy = self.snap_point(x, y)
@@ -494,6 +583,7 @@ class CanvasWidget(QWidget):
                         if idx in self.drag_start_positions:
                             orig_x, orig_y = self.drag_start_positions[idx]
                             self.nodes[idx].move_to(orig_x + dx, orig_y + dy)
+                self.node_moved.emit()  # Notify that nodes have moved
                 self.update()
             elif self.selection_box_start is not None:
                 # Update selection box (keep in screen coords)
@@ -680,7 +770,7 @@ class CanvasWidget(QWidget):
                 self.nodes_in_selection_box.add(i)
 
     def _draw_origin_axes(self, painter: QPainter):
-        """Draw origin with X and Y axis arrows"""
+        """Draw origin with X and Y axis arrows (Y-axis points up in world coords)"""
         axis_length = 50  # Length of each axis in world units
         arrow_size = 8  # Size of arrowhead
         pen_width = 2 / self.zoom_level  # Keep consistent screen width
@@ -702,22 +792,21 @@ class CanvasWidget(QWidget):
         ]
         painter.drawPolygon(arrow_points)
 
-        # Y-axis (pointing up, but screen Y is inverted so we draw downward in world coords)
-        # In screen coordinates, Y increases downward, so "up" is negative Y
-        # However, since this is for FEM visualization, we draw Y pointing up (negative screen Y)
+        # Y-axis (pointing up in world coordinates = positive Y)
+        # With flipped Y transform, positive Y in world coords appears up on screen
         y_color = QColor(50, 150, 50)
         pen = QPen(y_color, pen_width)
         painter.setPen(pen)
         painter.setBrush(QBrush(y_color))
 
-        # Draw Y axis line (pointing up = negative Y in screen coords)
-        painter.drawLine(0, 0, 0, -axis_length)
+        # Draw Y axis line (positive Y direction)
+        painter.drawLine(0, 0, 0, axis_length)
 
-        # Draw Y arrowhead (triangle pointing up)
+        # Draw Y arrowhead (triangle pointing up in world coords)
         arrow_points = [
-            QPointF(0, -axis_length),
-            QPointF(-arrow_size / 2, -axis_length + arrow_size),
-            QPointF(arrow_size / 2, -axis_length + arrow_size),
+            QPointF(0, axis_length),
+            QPointF(-arrow_size / 2, axis_length - arrow_size),
+            QPointF(arrow_size / 2, axis_length - arrow_size),
         ]
         painter.drawPolygon(arrow_points)
 
@@ -737,9 +826,9 @@ class CanvasWidget(QWidget):
         x_label_x, x_label_y = self.world_to_screen(axis_length + 12, 0)
         painter.drawText(int(x_label_x), int(x_label_y + 4), "X")
 
-        # Y label
+        # Y label (positive Y direction)
         painter.setPen(QPen(y_color))
-        y_label_x, y_label_y = self.world_to_screen(0, -axis_length - 12)
+        y_label_x, y_label_y = self.world_to_screen(0, axis_length + 12)
         painter.drawText(int(y_label_x - 4), int(y_label_y + 4), "Y")
 
         # Restore transform
@@ -855,6 +944,62 @@ class CanvasWidget(QWidget):
 
         # Restore transform
         painter.setTransform(self.get_view_transform())
+
+    def _draw_displacement_field(self, painter: QPainter):
+        """Draw displacement arrows at each node showing displacement direction and magnitude"""
+        if not self.displacements or not self.original_positions:
+            return
+
+        # Draw in world space
+        arrow_scale = 20.0  # Scale factor for visualization (pixels per unit displacement)
+        arrow_color = QColor(255, 100, 50)  # Orange-red for displacement
+        pen_width = 2 / self.zoom_level
+
+        painter.setPen(QPen(arrow_color, pen_width))
+        painter.setBrush(QBrush(arrow_color))
+
+        for i, node in enumerate(self.nodes):
+            if i >= len(self.displacements) or i >= len(self.original_positions):
+                continue
+
+            dx, dy = self.displacements[i]
+            ox, oy = self.original_positions[i]
+
+            # Skip if no displacement
+            mag = math.sqrt(dx * dx + dy * dy)
+            if mag < 1e-10:
+                continue
+
+            # Arrow from original position showing displacement direction
+            # Scale the arrow for visibility
+            arrow_dx = dx * arrow_scale
+            arrow_dy = dy * arrow_scale
+
+            # Draw from original position
+            start_x, start_y = ox, oy
+            end_x = start_x + arrow_dx
+            end_y = start_y + arrow_dy
+
+            # Draw arrow line
+            painter.drawLine(int(start_x), int(start_y), int(end_x), int(end_y))
+
+            # Draw arrowhead
+            arrow_size = 6 / self.zoom_level
+            angle = math.atan2(arrow_dy, arrow_dx)
+            arrow_angle = 0.5  # radians, about 30 degrees
+
+            # Arrowhead points
+            p1_x = end_x - arrow_size * math.cos(angle - arrow_angle)
+            p1_y = end_y - arrow_size * math.sin(angle - arrow_angle)
+            p2_x = end_x - arrow_size * math.cos(angle + arrow_angle)
+            p2_y = end_y - arrow_size * math.sin(angle + arrow_angle)
+
+            arrow_points = [
+                QPointF(end_x, end_y),
+                QPointF(p1_x, p1_y),
+                QPointF(p2_x, p2_y),
+            ]
+            painter.drawPolygon(arrow_points)
 
     def _point_to_line_distance(self, px: float, py: float,
                                  x1: float, y1: float,
@@ -1110,9 +1255,9 @@ class CanvasWidget(QWidget):
         self.original_positions = None
         self.displacement_scale = 0.0
         self.show_undeformed = False
-        # Reset view
+        # Reset view (keep origin centered)
         self.zoom_level = 1.0
-        self.pan_offset = QPointF(0, 0)
+        self.pan_offset = QPointF(self.width() / 2, self.height() / 2)
         self.panning = False
         self.pan_start = None
         self.pan_start_offset = None

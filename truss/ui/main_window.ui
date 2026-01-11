@@ -252,10 +252,114 @@
           </attribute>
           <layout class="QVBoxLayout" name="preTabLayout">
            <item>
-            <widget class="QLabel" name="preLabel">
-             <property name="text">
-              <string>Pre-processing options</string>
+            <widget class="QGroupBox" name="manualDispGroup">
+             <property name="title">
+              <string>Manual Displacement</string>
              </property>
+             <layout class="QVBoxLayout" name="manualDispLayout">
+              <item>
+               <widget class="QPushButton" name="manualDispModeBtn">
+                <property name="text">
+                 <string>Edit Displacements</string>
+                </property>
+                <property name="checkable">
+                 <bool>true</bool>
+                </property>
+               </widget>
+              </item>
+              <item>
+               <widget class="QLabel" name="selectedNodeLabel">
+                <property name="text">
+                 <string>No node selected</string>
+                </property>
+               </widget>
+              </item>
+              <item>
+               <layout class="QHBoxLayout" name="dispXLayout">
+                <item>
+                 <widget class="QLabel" name="dispXLabel">
+                  <property name="text">
+                   <string>dx:</string>
+                  </property>
+                 </widget>
+                </item>
+                <item>
+                 <widget class="QLineEdit" name="dispXEdit">
+                  <property name="enabled">
+                   <bool>false</bool>
+                  </property>
+                  <property name="placeholderText">
+                   <string>0.0</string>
+                  </property>
+                 </widget>
+                </item>
+               </layout>
+              </item>
+              <item>
+               <layout class="QHBoxLayout" name="dispYLayout">
+                <item>
+                 <widget class="QLabel" name="dispYLabel">
+                  <property name="text">
+                   <string>dy:</string>
+                  </property>
+                 </widget>
+                </item>
+                <item>
+                 <widget class="QLineEdit" name="dispYEdit">
+                  <property name="enabled">
+                   <bool>false</bool>
+                  </property>
+                  <property name="placeholderText">
+                   <string>0.0</string>
+                  </property>
+                 </widget>
+                </item>
+               </layout>
+              </item>
+              <item>
+               <widget class="QPushButton" name="applyDispBtn">
+                <property name="text">
+                 <string>Apply</string>
+                </property>
+                <property name="enabled">
+                 <bool>false</bool>
+                </property>
+               </widget>
+              </item>
+              <item>
+               <widget class="Line" name="dispLine">
+                <property name="orientation">
+                 <enum>Qt::Orientation::Horizontal</enum>
+                </property>
+               </widget>
+              </item>
+              <item>
+               <widget class="QLabel" name="dispScaleLabel">
+                <property name="text">
+                 <string>Amplification: 1.0</string>
+                </property>
+                <property name="alignment">
+                 <set>Qt::AlignmentFlag::AlignCenter</set>
+                </property>
+               </widget>
+              </item>
+              <item>
+               <widget class="QSlider" name="dispAmpSlider">
+                <property name="minimum">
+                 <number>1</number>
+                </property>
+                <property name="maximum">
+                 <number>100</number>
+                </property>
+                <property name="value">
+                 <number>10</number>
+                </property>
+                <property name="orientation">
+                 <enum>Qt::Orientation::Horizontal</enum>
+                </property>
+               </widget>
+              </item>
+             </layout>
             </widget>
            </item>
            <item>
@@ -341,6 +445,52 @@
                <widget class="QCheckBox" name="showUndeformedCheckbox">
                 <property name="text">
                  <string>Show Undeformed</string>
+                </property>
+               </widget>
+              </item>
+             </layout>
+            </widget>
+           </item>
+           <item>
+            <widget class="QGroupBox" name="fieldVisGroup">
+             <property name="title">
+              <string>Field Visualization</string>
+             </property>
+             <layout class="QVBoxLayout" name="fieldVisLayout">
+              <item>
+               <widget class="QCheckBox" name="showDispFieldCheckbox">
+                <property name="text">
+                 <string>Displacements</string>
+                </property>
+               </widget>
+              </item>
+              <item>
+               <widget class="QCheckBox" name="showForceFieldCheckbox">
+                <property name="text">
+                 <string>Forces</string>
+                </property>
+                <property name="enabled">
+                 <bool>false</bool>
+                </property>
+               </widget>
+              </item>
+              <item>
+               <widget class="QCheckBox" name="showStressFieldCheckbox">
+                <property name="text">
+                 <string>Stresses</string>
+                </property>
+                <property name="enabled">
+                 <bool>false</bool>
+                </property>
+               </widget>
+              </item>
+              <item>
+               <widget class="QCheckBox" name="showStrainFieldCheckbox">
+                <property name="text">
+                 <string>Strains</string>
+                </property>
+                <property name="enabled">
+                 <bool>false</bool>
                 </property>
                </widget>
               </item>
