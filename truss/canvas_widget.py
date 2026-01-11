@@ -65,6 +65,8 @@ class Mode(Enum):
     DRAW = auto()
     CONNECT = auto()
     MANUAL_DISP = auto()  # Mode for editing displacements manually
+    BC_MODE = auto()  # Mode for setting boundary conditions
+    LOAD_MODE = auto()  # Mode for setting point loads
 
 
 class Node:
@@ -154,6 +156,14 @@ class CanvasWidget(QWidget):
         # Field visualization settings
         self.show_displacement_field = False
 
+        # Boundary conditions: dict of node_idx -> (bc_x, bc_y)
+        # None = free, 0.0 = fixed, other float = prescribed displacement
+        self.boundary_conditions: dict[int, tuple[float | None, float | None]] = {}
+
+        # Point loads: dict of node_idx -> (fx, fy)
+        # Stores force components in x and y directions
+        self.point_loads: dict[int, tuple[float, float]] = {}
+
         # Make canvas focusable
         self.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
 
@@ -167,8 +177,8 @@ class CanvasWidget(QWidget):
         if old_mode == Mode.MANUAL_DISP and mode != Mode.MANUAL_DISP:
             self._exit_manual_disp_mode()
 
-        # Clear previous state (but keep selection in MANUAL_DISP mode)
-        if mode != Mode.MANUAL_DISP:
+        # Clear previous state (but keep selection in MANUAL_DISP, BC, and LOAD modes)
+        if mode not in (Mode.MANUAL_DISP, Mode.BC_MODE, Mode.LOAD_MODE):
             for idx in self.selected_nodes:
                 if idx < len(self.nodes):
                     self.nodes[idx].selected = False
@@ -199,6 +209,10 @@ class CanvasWidget(QWidget):
         elif mode == Mode.MANUAL_DISP:
             self.setCursor(Qt.CursorShape.PointingHandCursor)
             self._enter_manual_disp_mode()
+        elif mode == Mode.BC_MODE:
+            self.setCursor(Qt.CursorShape.PointingHandCursor)
+        elif mode == Mode.LOAD_MODE:
+            self.setCursor(Qt.CursorShape.PointingHandCursor)
         else:
             self.setCursor(Qt.CursorShape.ArrowCursor)
 
@@ -321,6 +335,56 @@ class CanvasWidget(QWidget):
         """Toggle showing the undeformed structure"""
         self.show_undeformed = show
         self.update()
+
+    def set_boundary_condition(self, node_idx: int, bc_x: float | None, bc_y: float | None):
+        """Set boundary condition for a node. None=free, 0=fixed, other=prescribed"""
+        if 0 <= node_idx < len(self.nodes):
+            self.boundary_conditions[node_idx] = (bc_x, bc_y)
+            self.update()
+
+    def get_boundary_condition(self, node_idx: int) -> tuple[float | None, float | None] | None:
+        """Get boundary condition for a node"""
+        return self.boundary_conditions.get(node_idx)
+
+    def clear_boundary_condition(self, node_idx: int):
+        """Remove boundary condition from a node"""
+        if node_idx in self.boundary_conditions:
+            del self.boundary_conditions[node_idx]
+            self.update()
+
+    def get_selected_nodes_bc_info(self) -> list[dict]:
+        """Get info for all selected nodes including their boundary conditions"""
+        result = []
+        for idx in sorted(self.selected_nodes):
+            if idx < len(self.nodes):
+                node = self.nodes[idx]
+                info = {'index': idx, 'x': node.x, 'y': node.y}
+                if idx in self.boundary_conditions:
+                    bc_x, bc_y = self.boundary_conditions[idx]
+                    info['bc_x'] = bc_x
+                    info['bc_y'] = bc_y
+                result.append(info)
+        return result
+
+    def set_point_load(self, node_idx: int, fx: float, fy: float):
+        """Set point load for a node"""
+        if 0 <= node_idx < len(self.nodes):
+            # Only store if at least one component is non-zero
+            if fx != 0.0 or fy != 0.0:
+                self.point_loads[node_idx] = (fx, fy)
+            elif node_idx in self.point_loads:
+                del self.point_loads[node_idx]
+            self.update()
+
+    def get_point_load(self, node_idx: int) -> tuple[float, float] | None:
+        """Get point load for a node"""
+        return self.point_loads.get(node_idx)
+
+    def clear_point_load(self, node_idx: int):
+        """Remove point load from a node"""
+        if node_idx in self.point_loads:
+            del self.point_loads[node_idx]
+            self.update()
 
     def set_show_node_numbers(self, show: bool):
         """Toggle showing node numbers"""
@@ -514,6 +578,14 @@ class CanvasWidget(QWidget):
                 node.radius, node.radius
             )
 
+        # Draw boundary condition symbols
+        if self.boundary_conditions:
+            self._draw_boundary_conditions(painter)
+
+        # Draw point load arrows
+        if self.point_loads:
+            self._draw_point_loads(painter)
+
         # Draw node numbers (centered on nodes with rounded rectangle background)
         if self.show_node_numbers:
             self._draw_node_numbers(painter)
@@ -568,7 +640,7 @@ class CanvasWidget(QWidget):
         # Convert to world coordinates
         x, y = self.screen_to_world(screen_x, screen_y)
 
-        if self.mode in (Mode.NORMAL, Mode.MANUAL_DISP):
+        if self.mode in (Mode.NORMAL, Mode.MANUAL_DISP, Mode.BC_MODE, Mode.LOAD_MODE):
             if self.dragging and self.selected_nodes:
                 # Group drag (in world coordinates)
                 sx, sy = self.snap_point(x, y)
@@ -945,6 +1017,130 @@ class CanvasWidget(QWidget):
         # Restore transform
         painter.setTransform(self.get_view_transform())
 
+    def _draw_boundary_conditions(self, painter: QPainter):
+        """Draw boundary condition symbols at nodes"""
+        bc_color = QColor(0, 150, 0)  # Green for BC symbols
+        pen_width = 2 / self.zoom_level
+        symbol_size = 12 / self.zoom_level  # Size of BC symbol
+
+        for node_idx, (bc_x, bc_y) in self.boundary_conditions.items():
+            if node_idx >= len(self.nodes):
+                continue
+
+            node = self.nodes[node_idx]
+            x, y = node.x, node.y
+
+            # Draw X constraint (vertical hatching / roller)
+            if bc_x is not None:
+                painter.setPen(QPen(bc_color, pen_width))
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                # Draw triangle pointing left (X constraint)
+                tri_points = [
+                    QPointF(x - node.radius - 2, y),
+                    QPointF(x - node.radius - 2 - symbol_size, y - symbol_size / 2),
+                    QPointF(x - node.radius - 2 - symbol_size, y + symbol_size / 2),
+                ]
+                painter.drawPolygon(tri_points)
+                # Draw ground line
+                painter.drawLine(
+                    QPointF(x - node.radius - 2 - symbol_size, y - symbol_size / 2),
+                    QPointF(x - node.radius - 2 - symbol_size, y + symbol_size / 2)
+                )
+                # If prescribed (non-zero), draw small arrow
+                if bc_x != 0.0:
+                    painter.setPen(QPen(QColor(200, 0, 200), pen_width))  # Magenta for prescribed
+                    arrow_len = symbol_size * 0.8
+                    painter.drawLine(
+                        QPointF(x - node.radius - symbol_size - 8, y),
+                        QPointF(x - node.radius - symbol_size - 8 - arrow_len, y)
+                    )
+
+            # Draw Y constraint (horizontal hatching / pin)
+            if bc_y is not None:
+                painter.setPen(QPen(bc_color, pen_width))
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                # Draw triangle pointing down (Y constraint)
+                tri_points = [
+                    QPointF(x, y - node.radius - 2),
+                    QPointF(x - symbol_size / 2, y - node.radius - 2 - symbol_size),
+                    QPointF(x + symbol_size / 2, y - node.radius - 2 - symbol_size),
+                ]
+                painter.drawPolygon(tri_points)
+                # Draw ground line
+                painter.drawLine(
+                    QPointF(x - symbol_size / 2, y - node.radius - 2 - symbol_size),
+                    QPointF(x + symbol_size / 2, y - node.radius - 2 - symbol_size)
+                )
+                # If prescribed (non-zero), draw small arrow
+                if bc_y != 0.0:
+                    painter.setPen(QPen(QColor(200, 0, 200), pen_width))  # Magenta for prescribed
+                    arrow_len = symbol_size * 0.8
+                    painter.drawLine(
+                        QPointF(x, y - node.radius - symbol_size - 8),
+                        QPointF(x, y - node.radius - symbol_size - 8 - arrow_len)
+                    )
+
+    def _draw_point_loads(self, painter: QPainter):
+        """Draw point load arrows at nodes"""
+        load_color = QColor(200, 50, 50)  # Red for loads
+        pen_width = 2 / self.zoom_level
+        arrow_length = 40 / self.zoom_level  # Length of load arrow
+        arrow_head_size = 10 / self.zoom_level
+
+        for node_idx, (fx, fy) in self.point_loads.items():
+            if node_idx >= len(self.nodes):
+                continue
+
+            node = self.nodes[node_idx]
+            x, y = node.x, node.y
+
+            # Calculate arrow direction and magnitude
+            mag = math.sqrt(fx * fx + fy * fy)
+            if mag < 1e-10:
+                continue
+
+            # Normalize direction
+            dx = fx / mag
+            dy = fy / mag
+
+            # Arrow starts away from node and points toward it
+            start_x = x - dx * (arrow_length + node.radius)
+            start_y = y - dy * (arrow_length + node.radius)
+            end_x = x - dx * node.radius
+            end_y = y - dy * node.radius
+
+            painter.setPen(QPen(load_color, pen_width))
+            painter.setBrush(QBrush(load_color))
+
+            # Draw arrow shaft
+            painter.drawLine(QPointF(start_x, start_y), QPointF(end_x, end_y))
+
+            # Draw arrowhead
+            angle = math.atan2(dy, dx)
+            arrow_angle = 0.5  # ~30 degrees
+
+            p1_x = end_x - arrow_head_size * math.cos(angle - arrow_angle)
+            p1_y = end_y - arrow_head_size * math.sin(angle - arrow_angle)
+            p2_x = end_x - arrow_head_size * math.cos(angle + arrow_angle)
+            p2_y = end_y - arrow_head_size * math.sin(angle + arrow_angle)
+
+            arrow_points = [
+                QPointF(end_x, end_y),
+                QPointF(p1_x, p1_y),
+                QPointF(p2_x, p2_y),
+            ]
+            painter.drawPolygon(arrow_points)
+
+            # Draw magnitude label
+            painter.resetTransform()
+            label_screen_x, label_screen_y = self.world_to_screen(start_x, start_y)
+            font = QFont("Arial", 9)
+            painter.setFont(font)
+            painter.setPen(QPen(load_color))
+            label_text = f"{mag:.1f}"
+            painter.drawText(int(label_screen_x - 15), int(label_screen_y - 5), label_text)
+            painter.setTransform(self.get_view_transform())
+
     def _draw_displacement_field(self, painter: QPainter):
         """Draw displacement arrows at each node showing displacement direction and magnitude"""
         if not self.displacements or not self.original_positions:
@@ -1255,6 +1451,8 @@ class CanvasWidget(QWidget):
         self.original_positions = None
         self.displacement_scale = 0.0
         self.show_undeformed = False
+        self.boundary_conditions.clear()
+        self.point_loads.clear()
         # Reset view (keep origin centered)
         self.zoom_level = 1.0
         self.pan_offset = QPointF(self.width() / 2, self.height() / 2)
@@ -1276,6 +1474,8 @@ class CanvasWidget(QWidget):
             'connections': list(self.connections),
             'displacements': list(self.displacements) if self.displacements else None,
             'original_positions': list(self.original_positions) if self.original_positions else None,
+            'boundary_conditions': dict(self.boundary_conditions),
+            'point_loads': dict(self.point_loads),
         }
 
     def restore_state_snapshot(self, snapshot: dict):
@@ -1310,6 +1510,12 @@ class CanvasWidget(QWidget):
             self.displacements = None
             self.original_positions = None
             self.displacement_scale = 0.0
+
+        # Restore boundary conditions
+        self.boundary_conditions = dict(snapshot.get('boundary_conditions', {}))
+
+        # Restore point loads
+        self.point_loads = dict(snapshot.get('point_loads', {}))
 
         # Emit signals
         self.selection_changed.emit(False)
@@ -1401,6 +1607,31 @@ class CanvasWidget(QWidget):
                 lines.append(f"    [{dx:.6f}, {dy:.6f}]{comma}")
             lines.append("]")
 
+        # Boundary conditions (if any)
+        if self.boundary_conditions:
+            lines.append("")
+            lines.append("# Boundary conditions (node_index, bc_x, bc_y)")
+            lines.append("# None = free, 0 = fixed, other = prescribed displacement")
+            lines.append("boundary_conditions = [")
+            bc_items = sorted(self.boundary_conditions.items())
+            for i, (node_idx, (bc_x, bc_y)) in enumerate(bc_items):
+                comma = "," if i < len(bc_items) - 1 else ""
+                bc_x_str = "None" if bc_x is None else f"{bc_x:.6f}"
+                bc_y_str = "None" if bc_y is None else f"{bc_y:.6f}"
+                lines.append(f"    [{node_idx}, {bc_x_str}, {bc_y_str}]{comma}")
+            lines.append("]")
+
+        # Point loads (if any)
+        if self.point_loads:
+            lines.append("")
+            lines.append("# Point loads (node_index, fx, fy)")
+            lines.append("point_loads = [")
+            load_items = sorted(self.point_loads.items())
+            for i, (node_idx, (fx, fy)) in enumerate(load_items):
+                comma = "," if i < len(load_items) - 1 else ""
+                lines.append(f"    [{node_idx}, {fx:.6f}, {fy:.6f}]{comma}")
+            lines.append("]")
+
         return "\n".join(lines)
 
     def import_from_text(self, text: str) -> bool:
@@ -1471,6 +1702,34 @@ class CanvasWidget(QWidget):
             else:
                 self.displacements = None
                 self.original_positions = None
+
+            # Find boundary conditions section (optional)
+            self.boundary_conditions = {}
+            bc_start = text.find("boundary_conditions")
+            if bc_start != -1:
+                bc_section = text[bc_start:]
+                # Match [node_idx, bc_x, bc_y] where bc values can be None or numbers
+                bc_rows = re.findall(r'\[(\d+),\s*(None|[\d.\-e]+),\s*(None|[\d.\-e]+)\]', bc_section)
+                for row in bc_rows:
+                    node_idx = int(row[0])
+                    bc_x = None if row[1] == "None" else float(row[1])
+                    bc_y = None if row[2] == "None" else float(row[2])
+                    if node_idx < len(self.nodes):
+                        self.boundary_conditions[node_idx] = (bc_x, bc_y)
+
+            # Find point loads section (optional)
+            self.point_loads = {}
+            load_start = text.find("point_loads")
+            if load_start != -1:
+                load_section = text[load_start:]
+                # Match [node_idx, fx, fy]
+                load_rows = re.findall(r'\[(\d+),\s*([\d.\-e]+),\s*([\d.\-e]+)\]', load_section)
+                for row in load_rows:
+                    node_idx = int(row[0])
+                    fx = float(row[1])
+                    fy = float(row[2])
+                    if node_idx < len(self.nodes):
+                        self.point_loads[node_idx] = (fx, fy)
 
             self.node_count_changed.emit(len(self.nodes))
             self.connection_count_changed.emit(len(self.connections))

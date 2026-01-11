@@ -38,10 +38,20 @@ class MainWindow(QMainWindow):
         self.resetBtn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.manualDispModeBtn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.applyDispBtn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.bcModeBtn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.applyBcBtn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.clearBcBtn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.loadModeBtn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.applyLoadBtn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.clearLoadBtn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
 
         # Setup displacement edit validators
         self.dispXEdit.setValidator(QDoubleValidator())
         self.dispYEdit.setValidator(QDoubleValidator())
+
+        # Setup load edit validators
+        self.loadFxEdit.setValidator(QDoubleValidator())
+        self.loadFyEdit.setValidator(QDoubleValidator())
 
         # State for reset functionality
         self.imported_state: dict | None = None
@@ -92,6 +102,18 @@ class MainWindow(QMainWindow):
 
         # Field visualization
         self.showDispFieldCheckbox.toggled.connect(self.canvas.set_show_displacement_field)
+
+        # Boundary condition controls
+        self.bcModeBtn.clicked.connect(self._toggle_bc_mode)
+        self.applyBcBtn.clicked.connect(self._apply_boundary_condition)
+        self.clearBcBtn.clicked.connect(self._clear_boundary_condition)
+        self.canvas.selection_changed.connect(self._update_bc_ui)
+
+        # Point load controls
+        self.loadModeBtn.clicked.connect(self._toggle_load_mode)
+        self.applyLoadBtn.clicked.connect(self._apply_point_load)
+        self.clearLoadBtn.clicked.connect(self._clear_point_load)
+        self.canvas.selection_changed.connect(self._update_load_ui)
 
     def keyPressEvent(self, event):
         key = event.key()
@@ -146,6 +168,8 @@ class MainWindow(QMainWindow):
         self.drawModeBtn.setChecked(mode == Mode.DRAW)
         self.connectModeBtn.setChecked(mode == Mode.CONNECT)
         self.manualDispModeBtn.setChecked(mode == Mode.MANUAL_DISP)
+        self.bcModeBtn.setChecked(mode == Mode.BC_MODE)
+        self.loadModeBtn.setChecked(mode == Mode.LOAD_MODE)
 
         # Update label
         if mode == Mode.DRAW:
@@ -157,9 +181,19 @@ class MainWindow(QMainWindow):
         elif mode == Mode.MANUAL_DISP:
             self.modeLabel.setText("Mode: DISP EDIT")
             self.modeLabel.setStyleSheet("color: purple; font-weight: bold;")
+        elif mode == Mode.BC_MODE:
+            self.modeLabel.setText("Mode: SET BC")
+            self.modeLabel.setStyleSheet("color: #008800; font-weight: bold;")
+        elif mode == Mode.LOAD_MODE:
+            self.modeLabel.setText("Mode: SET LOAD")
+            self.modeLabel.setStyleSheet("color: #cc3300; font-weight: bold;")
         else:
             self.modeLabel.setText("Mode: Normal")
             self.modeLabel.setStyleSheet("color: green; font-weight: bold;")
+
+        # Update BC and Load UI when mode changes
+        self._update_bc_ui()
+        self._update_load_ui()
 
     def _on_selection_changed(self, has_selection: bool):
         self.deleteNodeBtn.setEnabled(has_selection)
@@ -384,3 +418,176 @@ class MainWindow(QMainWindow):
 
         if self.canvas.mode == Mode.MANUAL_DISP:
             self.canvas.set_displacement_scale(scale)
+
+    def _toggle_bc_mode(self):
+        """Toggle boundary condition editing mode"""
+        if self.canvas.mode == Mode.BC_MODE:
+            self.canvas.set_mode(Mode.NORMAL)
+        else:
+            self.canvas.set_mode(Mode.BC_MODE)
+
+    def _update_bc_ui(self, _has_selection: bool = False):
+        """Update boundary condition UI based on current selection and mode"""
+        in_bc_mode = self.canvas.mode == Mode.BC_MODE
+        selected_nodes = self.canvas.selected_nodes
+
+        if in_bc_mode and selected_nodes:
+            # Show selected nodes
+            node_list = sorted(selected_nodes)
+            if len(node_list) == 1:
+                self.bcSelectedLabel.setText(f"Node {node_list[0]}")
+            else:
+                self.bcSelectedLabel.setText(f"Nodes: {', '.join(map(str, node_list))}")
+
+            # Enable editing
+            self.bcXEdit.setEnabled(True)
+            self.bcYEdit.setEnabled(True)
+            self.applyBcBtn.setEnabled(True)
+            self.clearBcBtn.setEnabled(True)
+
+            # Show existing BC values if single node selected
+            if len(node_list) == 1:
+                bc = self.canvas.get_boundary_condition(node_list[0])
+                if bc:
+                    bc_x, bc_y = bc
+                    self.bcXEdit.setText("" if bc_x is None else str(bc_x))
+                    self.bcYEdit.setText("" if bc_y is None else str(bc_y))
+                else:
+                    self.bcXEdit.clear()
+                    self.bcYEdit.clear()
+            else:
+                # Multiple nodes - clear fields
+                self.bcXEdit.clear()
+                self.bcYEdit.clear()
+        else:
+            # Not in BC mode or no selection
+            self.bcSelectedLabel.setText("No nodes selected")
+            self.bcXEdit.setEnabled(False)
+            self.bcYEdit.setEnabled(False)
+            self.applyBcBtn.setEnabled(False)
+            self.clearBcBtn.setEnabled(False)
+            self.bcXEdit.clear()
+            self.bcYEdit.clear()
+
+    def _apply_boundary_condition(self):
+        """Apply boundary conditions to selected nodes"""
+        if self.canvas.mode != Mode.BC_MODE:
+            return
+
+        selected_nodes = self.canvas.selected_nodes
+        if not selected_nodes:
+            return
+
+        # Parse BC values (empty = None/free, number = that value)
+        bc_x_text = self.bcXEdit.text().strip()
+        bc_y_text = self.bcYEdit.text().strip()
+
+        bc_x = None if bc_x_text == "" else float(bc_x_text)
+        bc_y = None if bc_y_text == "" else float(bc_y_text)
+
+        # Apply to all selected nodes
+        for node_idx in selected_nodes:
+            self.canvas.set_boundary_condition(node_idx, bc_x, bc_y)
+
+    def _clear_boundary_condition(self):
+        """Clear boundary conditions from selected nodes"""
+        if self.canvas.mode != Mode.BC_MODE:
+            return
+
+        selected_nodes = self.canvas.selected_nodes
+        if not selected_nodes:
+            return
+
+        for node_idx in list(selected_nodes):
+            self.canvas.clear_boundary_condition(node_idx)
+
+        # Update UI
+        self._update_bc_ui()
+
+    def _toggle_load_mode(self):
+        """Toggle point load editing mode"""
+        if self.canvas.mode == Mode.LOAD_MODE:
+            self.canvas.set_mode(Mode.NORMAL)
+        else:
+            self.canvas.set_mode(Mode.LOAD_MODE)
+
+    def _update_load_ui(self, _has_selection: bool = False):
+        """Update point load UI based on current selection and mode"""
+        in_load_mode = self.canvas.mode == Mode.LOAD_MODE
+        selected_nodes = self.canvas.selected_nodes
+
+        if in_load_mode and selected_nodes:
+            # Show selected nodes
+            node_list = sorted(selected_nodes)
+            if len(node_list) == 1:
+                self.loadSelectedLabel.setText(f"Node {node_list[0]}")
+            else:
+                self.loadSelectedLabel.setText(f"Nodes: {', '.join(map(str, node_list))}")
+
+            # Enable editing
+            self.loadFxEdit.setEnabled(True)
+            self.loadFyEdit.setEnabled(True)
+            self.applyLoadBtn.setEnabled(True)
+            self.clearLoadBtn.setEnabled(True)
+
+            # Show existing load values if single node selected
+            if len(node_list) == 1:
+                load = self.canvas.get_point_load(node_list[0])
+                if load:
+                    fx, fy = load
+                    self.loadFxEdit.setText(str(fx))
+                    self.loadFyEdit.setText(str(fy))
+                else:
+                    self.loadFxEdit.clear()
+                    self.loadFyEdit.clear()
+            else:
+                # Multiple nodes - clear fields
+                self.loadFxEdit.clear()
+                self.loadFyEdit.clear()
+        else:
+            # Not in load mode or no selection
+            self.loadSelectedLabel.setText("No nodes selected")
+            self.loadFxEdit.setEnabled(False)
+            self.loadFyEdit.setEnabled(False)
+            self.applyLoadBtn.setEnabled(False)
+            self.clearLoadBtn.setEnabled(False)
+            self.loadFxEdit.clear()
+            self.loadFyEdit.clear()
+
+    def _apply_point_load(self):
+        """Apply point load to selected nodes"""
+        if self.canvas.mode != Mode.LOAD_MODE:
+            return
+
+        selected_nodes = self.canvas.selected_nodes
+        if not selected_nodes:
+            return
+
+        # Parse load values (empty = 0)
+        fx_text = self.loadFxEdit.text().strip()
+        fy_text = self.loadFyEdit.text().strip()
+
+        try:
+            fx = float(fx_text) if fx_text else 0.0
+            fy = float(fy_text) if fy_text else 0.0
+        except ValueError:
+            return
+
+        # Apply to all selected nodes
+        for node_idx in selected_nodes:
+            self.canvas.set_point_load(node_idx, fx, fy)
+
+    def _clear_point_load(self):
+        """Clear point loads from selected nodes"""
+        if self.canvas.mode != Mode.LOAD_MODE:
+            return
+
+        selected_nodes = self.canvas.selected_nodes
+        if not selected_nodes:
+            return
+
+        for node_idx in list(selected_nodes):
+            self.canvas.clear_point_load(node_idx)
+
+        # Update UI
+        self._update_load_ui()

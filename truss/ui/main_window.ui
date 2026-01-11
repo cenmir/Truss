@@ -224,13 +224,13 @@
      <widget class="QFrame" name="rightPanelFrame">
       <property name="minimumSize">
        <size>
-        <width>200</width>
+        <width>240</width>
         <height>0</height>
        </size>
       </property>
       <property name="maximumSize">
        <size>
-        <width>200</width>
+        <width>240</width>
         <height>16777215</height>
        </size>
       </property>
@@ -356,6 +356,206 @@
                 </property>
                 <property name="orientation">
                  <enum>Qt::Orientation::Horizontal</enum>
+                </property>
+               </widget>
+              </item>
+             </layout>
+            </widget>
+           </item>
+           <item>
+            <widget class="QGroupBox" name="bcGroup">
+             <property name="title">
+              <string>Boundary Conditions</string>
+             </property>
+             <layout class="QVBoxLayout" name="bcLayout">
+              <item>
+               <widget class="QPushButton" name="bcModeBtn">
+                <property name="text">
+                 <string>Set Boundary Conditions</string>
+                </property>
+                <property name="checkable">
+                 <bool>true</bool>
+                </property>
+               </widget>
+              </item>
+              <item>
+               <widget class="QLabel" name="bcSelectedLabel">
+                <property name="text">
+                 <string>No nodes selected</string>
+                </property>
+               </widget>
+              </item>
+              <item>
+               <layout class="QHBoxLayout" name="bcXLayout">
+                <item>
+                 <widget class="QLabel" name="bcXLabel">
+                  <property name="text">
+                   <string>X:</string>
+                  </property>
+                  <property name="minimumSize">
+                   <size>
+                    <width>20</width>
+                    <height>0</height>
+                   </size>
+                  </property>
+                 </widget>
+                </item>
+                <item>
+                 <widget class="QLineEdit" name="bcXEdit">
+                  <property name="enabled">
+                   <bool>false</bool>
+                  </property>
+                  <property name="placeholderText">
+                   <string>free</string>
+                  </property>
+                 </widget>
+                </item>
+               </layout>
+              </item>
+              <item>
+               <layout class="QHBoxLayout" name="bcYLayout">
+                <item>
+                 <widget class="QLabel" name="bcYLabel">
+                  <property name="text">
+                   <string>Y:</string>
+                  </property>
+                  <property name="minimumSize">
+                   <size>
+                    <width>20</width>
+                    <height>0</height>
+                   </size>
+                  </property>
+                 </widget>
+                </item>
+                <item>
+                 <widget class="QLineEdit" name="bcYEdit">
+                  <property name="enabled">
+                   <bool>false</bool>
+                  </property>
+                  <property name="placeholderText">
+                   <string>free</string>
+                  </property>
+                 </widget>
+                </item>
+               </layout>
+              </item>
+              <item>
+               <widget class="QPushButton" name="applyBcBtn">
+                <property name="text">
+                 <string>Apply BC</string>
+                </property>
+                <property name="enabled">
+                 <bool>false</bool>
+                </property>
+               </widget>
+              </item>
+              <item>
+               <widget class="QPushButton" name="clearBcBtn">
+                <property name="text">
+                 <string>Clear BC</string>
+                </property>
+                <property name="enabled">
+                 <bool>false</bool>
+                </property>
+               </widget>
+              </item>
+             </layout>
+            </widget>
+           </item>
+           <item>
+            <widget class="QGroupBox" name="loadGroup">
+             <property name="title">
+              <string>Point Loads</string>
+             </property>
+             <layout class="QVBoxLayout" name="loadLayout">
+              <item>
+               <widget class="QPushButton" name="loadModeBtn">
+                <property name="text">
+                 <string>Set Point Loads</string>
+                </property>
+                <property name="checkable">
+                 <bool>true</bool>
+                </property>
+               </widget>
+              </item>
+              <item>
+               <widget class="QLabel" name="loadSelectedLabel">
+                <property name="text">
+                 <string>No nodes selected</string>
+                </property>
+               </widget>
+              </item>
+              <item>
+               <layout class="QHBoxLayout" name="loadFxLayout">
+                <item>
+                 <widget class="QLabel" name="loadFxLabel">
+                  <property name="text">
+                   <string>Fx:</string>
+                  </property>
+                  <property name="minimumSize">
+                   <size>
+                    <width>20</width>
+                    <height>0</height>
+                   </size>
+                  </property>
+                 </widget>
+                </item>
+                <item>
+                 <widget class="QLineEdit" name="loadFxEdit">
+                  <property name="enabled">
+                   <bool>false</bool>
+                  </property>
+                  <property name="placeholderText">
+                   <string>0.0</string>
+                  </property>
+                 </widget>
+                </item>
+               </layout>
+              </item>
+              <item>
+               <layout class="QHBoxLayout" name="loadFyLayout">
+                <item>
+                 <widget class="QLabel" name="loadFyLabel">
+                  <property name="text">
+                   <string>Fy:</string>
+                  </property>
+                  <property name="minimumSize">
+                   <size>
+                    <width>20</width>
+                    <height>0</height>
+                   </size>
+                  </property>
+                 </widget>
+                </item>
+                <item>
+                 <widget class="QLineEdit" name="loadFyEdit">
+                  <property name="enabled">
+                   <bool>false</bool>
+                  </property>
+                  <property name="placeholderText">
+                   <string>0.0</string>
+                  </property>
+                 </widget>
+                </item>
+               </layout>
+              </item>
+              <item>
+               <widget class="QPushButton" name="applyLoadBtn">
+                <property name="text">
+                 <string>Apply Load</string>
+                </property>
+                <property name="enabled">
+                 <bool>false</bool>
+                </property>
+               </widget>
+              </item>
+              <item>
+               <widget class="QPushButton" name="clearLoadBtn">
+                <property name="text">
+                 <string>Clear Load</string>
+                </property>
+                <property name="enabled">
+                 <bool>false</bool>
                 </property>
                </widget>
               </item>
