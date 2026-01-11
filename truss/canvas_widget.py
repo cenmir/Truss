@@ -3,10 +3,61 @@ Canvas widget for drawing and manipulating nodes
 """
 
 import math
+from collections import deque
 from enum import Enum, auto
 from PyQt6.QtWidgets import QWidget
 from PyQt6.QtCore import Qt, QPointF, pyqtSignal
-from PyQt6.QtGui import QPainter, QPen, QBrush, QColor, QMouseEvent, QWheelEvent, QTransform
+from PyQt6.QtGui import QPainter, QPen, QBrush, QColor, QMouseEvent, QWheelEvent, QTransform, QFont, QFontMetrics
+
+
+class HistoryManager:
+    """Manages undo/redo history with a maximum size"""
+
+    def __init__(self, max_size: int = 20):
+        self.max_size = max_size
+        self.undo_stack: deque[dict] = deque(maxlen=max_size)
+        self.redo_stack: list[dict] = []
+
+    def save_state(self, snapshot: dict):
+        """Save a state snapshot, clearing redo stack"""
+        self.undo_stack.append(snapshot)
+        self.redo_stack.clear()
+
+    def can_undo(self) -> bool:
+        """Check if undo is available (need at least 2 states)"""
+        return len(self.undo_stack) > 1
+
+    def can_redo(self) -> bool:
+        """Check if redo is available"""
+        return len(self.redo_stack) > 0
+
+    def undo(self) -> dict | None:
+        """Undo to previous state, returns the state to restore"""
+        if not self.can_undo():
+            return None
+        # Move current state to redo stack
+        current = self.undo_stack.pop()
+        self.redo_stack.append(current)
+        # Return previous state (don't pop it, it becomes current)
+        return self.undo_stack[-1]
+
+    def redo(self) -> dict | None:
+        """Redo to next state, returns the state to restore"""
+        if not self.can_redo():
+            return None
+        state = self.redo_stack.pop()
+        self.undo_stack.append(state)
+        return state
+
+    def clear(self):
+        """Clear all history"""
+        self.undo_stack.clear()
+        self.redo_stack.clear()
+
+    def initialize(self, snapshot: dict):
+        """Initialize history with an initial state"""
+        self.clear()
+        self.undo_stack.append(snapshot)
 
 
 class Mode(Enum):
@@ -40,11 +91,15 @@ class CanvasWidget(QWidget):
     mode_changed = pyqtSignal(Mode)
     grid_toggled = pyqtSignal(bool)  # Emitted when grid visibility changes
     displacements_changed = pyqtSignal(bool)  # True if displacements available
+    history_changed = pyqtSignal(bool, bool)  # (can_undo, can_redo)
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setMinimumSize(400, 300)
         self.setMouseTracking(True)
+
+        # History manager for undo/redo
+        self.history = HistoryManager(max_size=20)
 
         # State
         self.nodes: list[Node] = []
@@ -85,6 +140,10 @@ class CanvasWidget(QWidget):
         self.panning = False
         self.pan_start: QPointF | None = None
         self.pan_start_offset: QPointF | None = None
+
+        # Number display settings
+        self.show_node_numbers = False
+        self.show_element_numbers = False
 
         # Make canvas focusable
         self.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
@@ -159,6 +218,25 @@ class CanvasWidget(QWidget):
     def has_displacements(self) -> bool:
         return self.displacements is not None and len(self.displacements) == len(self.nodes)
 
+    def get_selected_node_info(self) -> dict | None:
+        """Get info for single selected node, or None if 0 or multiple selected"""
+        if len(self.selected_nodes) != 1:
+            return None
+        idx = next(iter(self.selected_nodes))
+        if idx >= len(self.nodes):
+            return None
+        node = self.nodes[idx]
+        info = {
+            'index': idx,
+            'x': node.x,
+            'y': node.y,
+        }
+        if self.displacements and idx < len(self.displacements):
+            dx, dy = self.displacements[idx]
+            info['dx'] = dx
+            info['dy'] = dy
+        return info
+
     def set_displacement_scale(self, scale: float):
         """Set the displacement scale factor and update node positions"""
         if not self.has_displacements() or self.original_positions is None:
@@ -176,6 +254,16 @@ class CanvasWidget(QWidget):
     def set_show_undeformed(self, show: bool):
         """Toggle showing the undeformed structure"""
         self.show_undeformed = show
+        self.update()
+
+    def set_show_node_numbers(self, show: bool):
+        """Toggle showing node numbers"""
+        self.show_node_numbers = show
+        self.update()
+
+    def set_show_element_numbers(self, show: bool):
+        """Toggle showing element numbers"""
+        self.show_element_numbers = show
         self.update()
 
     def snap_point(self, x: float, y: float) -> tuple[float, float]:
@@ -216,6 +304,9 @@ class CanvasWidget(QWidget):
 
         # Apply view transformation for world-space drawing
         painter.setTransform(self.get_view_transform())
+
+        # Draw origin axes
+        self._draw_origin_axes(painter)
 
         # Draw grid in world space (moves with zoom/pan)
         if self.show_grid:
@@ -338,6 +429,14 @@ class CanvasWidget(QWidget):
                 node.radius, node.radius
             )
 
+        # Draw node numbers (centered on nodes with rounded rectangle background)
+        if self.show_node_numbers:
+            self._draw_node_numbers(painter)
+
+        # Draw element numbers (at midpoints with rounded rectangle background)
+        if self.show_element_numbers:
+            self._draw_element_numbers(painter)
+
     def mousePressEvent(self, event: QMouseEvent):
         screen_x, screen_y = event.position().x(), event.position().y()
 
@@ -447,6 +546,36 @@ class CanvasWidget(QWidget):
             self.selection_changed.emit(len(self.selected_nodes) > 0)
             self.update()
 
+        # Save history and update base positions for dragged nodes
+        if self.dragging and self.drag_start_positions:
+            # Check if any node actually moved
+            nodes_moved = False
+            for idx, (start_x, start_y) in self.drag_start_positions.items():
+                if idx < len(self.nodes):
+                    node = self.nodes[idx]
+                    if abs(node.x - start_x) > 0.001 or abs(node.y - start_y) > 0.001:
+                        nodes_moved = True
+                        break
+
+            if nodes_moved:
+                self._save_to_history()  # Save state after drag completes
+
+            # Update base positions for displacement calculations
+            if self.original_positions is not None:
+                for idx in self.drag_start_positions:
+                    if idx < len(self.original_positions) and idx < len(self.nodes):
+                        node = self.nodes[idx]
+                        # New base position = current position - scaled displacement
+                        if self.displacements and idx < len(self.displacements):
+                            dx, dy = self.displacements[idx]
+                            scale = self.displacement_scale
+                            self.original_positions[idx] = (
+                                node.x - scale * dx,
+                                node.y - scale * dy
+                            )
+                        else:
+                            self.original_positions[idx] = (node.x, node.y)
+
         self.dragging = False
         self.drag_start_positions.clear()
 
@@ -550,6 +679,183 @@ class CanvasWidget(QWidget):
             if x1 <= node.x <= x2 and y1 <= node.y <= y2:
                 self.nodes_in_selection_box.add(i)
 
+    def _draw_origin_axes(self, painter: QPainter):
+        """Draw origin with X and Y axis arrows"""
+        axis_length = 50  # Length of each axis in world units
+        arrow_size = 8  # Size of arrowhead
+        pen_width = 2 / self.zoom_level  # Keep consistent screen width
+
+        # X-axis (pointing right) - Red
+        x_color = QColor(200, 50, 50)
+        pen = QPen(x_color, pen_width)
+        painter.setPen(pen)
+        painter.setBrush(QBrush(x_color))
+
+        # Draw X axis line
+        painter.drawLine(0, 0, axis_length, 0)
+
+        # Draw X arrowhead (triangle pointing right)
+        arrow_points = [
+            QPointF(axis_length, 0),
+            QPointF(axis_length - arrow_size, -arrow_size / 2),
+            QPointF(axis_length - arrow_size, arrow_size / 2),
+        ]
+        painter.drawPolygon(arrow_points)
+
+        # Y-axis (pointing up, but screen Y is inverted so we draw downward in world coords)
+        # In screen coordinates, Y increases downward, so "up" is negative Y
+        # However, since this is for FEM visualization, we draw Y pointing up (negative screen Y)
+        y_color = QColor(50, 150, 50)
+        pen = QPen(y_color, pen_width)
+        painter.setPen(pen)
+        painter.setBrush(QBrush(y_color))
+
+        # Draw Y axis line (pointing up = negative Y in screen coords)
+        painter.drawLine(0, 0, 0, -axis_length)
+
+        # Draw Y arrowhead (triangle pointing up)
+        arrow_points = [
+            QPointF(0, -axis_length),
+            QPointF(-arrow_size / 2, -axis_length + arrow_size),
+            QPointF(arrow_size / 2, -axis_length + arrow_size),
+        ]
+        painter.drawPolygon(arrow_points)
+
+        # Draw origin point
+        origin_color = QColor(100, 100, 100)
+        painter.setPen(QPen(origin_color, pen_width))
+        painter.setBrush(QBrush(origin_color))
+        painter.drawEllipse(QPointF(0, 0), 3, 3)
+
+        # Draw axis labels in screen space for consistent text size
+        painter.resetTransform()
+        font = QFont("Arial", 10, QFont.Weight.Bold)
+        painter.setFont(font)
+
+        # X label
+        painter.setPen(QPen(x_color))
+        x_label_x, x_label_y = self.world_to_screen(axis_length + 12, 0)
+        painter.drawText(int(x_label_x), int(x_label_y + 4), "X")
+
+        # Y label
+        painter.setPen(QPen(y_color))
+        y_label_x, y_label_y = self.world_to_screen(0, -axis_length - 12)
+        painter.drawText(int(y_label_x - 4), int(y_label_y + 4), "Y")
+
+        # Restore transform
+        painter.setTransform(self.get_view_transform())
+
+    def _draw_node_numbers(self, painter: QPainter):
+        """Draw node numbers centered on nodes with rounded rectangle backgrounds"""
+        # Reset transform to draw in screen space for consistent text size
+        painter.resetTransform()
+
+        font = QFont("Arial", 9, QFont.Weight.Bold)
+        painter.setFont(font)
+        metrics = QFontMetrics(font)
+
+        for i, node in enumerate(self.nodes):
+            # Convert node position to screen coordinates
+            screen_x, screen_y = self.world_to_screen(node.x, node.y)
+
+            text = str(i)
+            text_width = metrics.horizontalAdvance(text)
+            text_height = metrics.height()
+
+            # Padding around text
+            padding_x = 4
+            padding_y = 2
+            rect_width = text_width + padding_x * 2
+            rect_height = text_height + padding_y * 2
+
+            # Center the rectangle on the node
+            rect_x = screen_x - rect_width / 2
+            rect_y = screen_y - rect_height / 2
+
+            # Get node color for background (use same logic as node drawing)
+            if node.marked_for_connect:
+                bg_color = QColor(0, 255, 255)  # Cyan
+            elif i in self.nodes_in_selection_box:
+                bg_color = QColor(144, 238, 144)  # Light green
+            elif node.selected:
+                bg_color = QColor(255, 255, 0)  # Yellow
+            elif self.mode == Mode.DRAW and self.draw_source_node == i:
+                bg_color = QColor(255, 255, 0)  # Yellow
+            elif self.mode == Mode.DRAW and self.hovered_node == i:
+                bg_color = QColor(180, 180, 100)  # Muted yellow
+            elif self.mode == Mode.CONNECT and self.hovered_node == i:
+                bg_color = QColor(255, 165, 0)  # Orange
+            else:
+                bg_color = QColor(65, 105, 225)  # Royal blue
+
+            # Draw rounded rectangle background
+            painter.setPen(QPen(QColor(0, 0, 0), 1))
+            painter.setBrush(QBrush(bg_color))
+            painter.drawRoundedRect(int(rect_x), int(rect_y), int(rect_width), int(rect_height), 4, 4)
+
+            # Draw text centered
+            painter.setPen(QPen(QColor(255, 255, 255)))  # White text
+            text_x = screen_x - text_width / 2
+            text_y = screen_y + metrics.ascent() / 2 - 1
+            painter.drawText(int(text_x), int(text_y), text)
+
+        # Restore transform
+        painter.setTransform(self.get_view_transform())
+
+    def _draw_element_numbers(self, painter: QPainter):
+        """Draw element numbers at midpoints with rounded rectangle backgrounds"""
+        # Reset transform to draw in screen space for consistent text size
+        painter.resetTransform()
+
+        font = QFont("Arial", 9, QFont.Weight.Bold)
+        painter.setFont(font)
+        metrics = QFontMetrics(font)
+
+        # Element color (gray, matching connection lines)
+        bg_color = QColor(128, 128, 128)
+
+        for elem_idx, (idx1, idx2) in enumerate(self.connections):
+            if idx1 >= len(self.nodes) or idx2 >= len(self.nodes):
+                continue
+
+            node1 = self.nodes[idx1]
+            node2 = self.nodes[idx2]
+
+            # Calculate midpoint in world coordinates
+            mid_x = (node1.x + node2.x) / 2
+            mid_y = (node1.y + node2.y) / 2
+
+            # Convert to screen coordinates
+            screen_x, screen_y = self.world_to_screen(mid_x, mid_y)
+
+            text = str(elem_idx)
+            text_width = metrics.horizontalAdvance(text)
+            text_height = metrics.height()
+
+            # Padding around text
+            padding_x = 4
+            padding_y = 2
+            rect_width = text_width + padding_x * 2
+            rect_height = text_height + padding_y * 2
+
+            # Center the rectangle on the midpoint
+            rect_x = screen_x - rect_width / 2
+            rect_y = screen_y - rect_height / 2
+
+            # Draw rounded rectangle background
+            painter.setPen(QPen(QColor(0, 0, 0), 1))
+            painter.setBrush(QBrush(bg_color))
+            painter.drawRoundedRect(int(rect_x), int(rect_y), int(rect_width), int(rect_height), 4, 4)
+
+            # Draw text centered
+            painter.setPen(QPen(QColor(255, 255, 255)))  # White text
+            text_x = screen_x - text_width / 2
+            text_y = screen_y + metrics.ascent() / 2 - 1
+            painter.drawText(int(text_x), int(text_y), text)
+
+        # Restore transform
+        painter.setTransform(self.get_view_transform())
+
     def _point_to_line_distance(self, px: float, py: float,
                                  x1: float, y1: float,
                                  x2: float, y2: float) -> float:
@@ -634,16 +940,29 @@ class CanvasWidget(QWidget):
 
         self.update()
 
-    def _add_connection(self, idx1: int, idx2: int):
-        """Add a connection between two nodes if it doesn't exist"""
+    def _add_connection_internal(self, idx1: int, idx2: int) -> bool:
+        """Add a connection between two nodes if it doesn't exist (no history save)"""
         conn = (idx1, idx2)
         rev_conn = (idx2, idx1)
         if conn not in self.connections and rev_conn not in self.connections:
             self.connections.append(conn)
             self.connection_count_changed.emit(len(self.connections))
+            return True
+        return False
+
+    def _add_connection(self, idx1: int, idx2: int):
+        """Add a connection between two nodes if it doesn't exist (with history)"""
+        conn = (idx1, idx2)
+        rev_conn = (idx2, idx1)
+        if conn not in self.connections and rev_conn not in self.connections:
+            self._save_to_history()  # Save state before modification
+            self.connections.append(conn)
+            self.connection_count_changed.emit(len(self.connections))
 
     def _delete_edge(self, edge: tuple[int, int]):
         """Delete an edge"""
+        self._save_to_history()  # Save state before modification
+
         if edge in self.connections:
             self.connections.remove(edge)
         else:
@@ -666,6 +985,7 @@ class CanvasWidget(QWidget):
 
         # Special case: no nodes exist yet - create first node
         if len(self.nodes) == 0:
+            self._save_to_history()  # Save state before modification
             sx, sy = self.snap_point(x, y)
             node = Node(sx, sy, 0)
             self.nodes.append(node)
@@ -694,6 +1014,8 @@ class CanvasWidget(QWidget):
 
     def _add_node_from_source(self, x: float, y: float):
         """Add a new node connected to draw_source_node"""
+        self._save_to_history()  # Save state before modification
+
         sx, sy = self.snap_point(x, y)
         node_id = len(self.nodes)
         node = Node(sx, sy, node_id)
@@ -701,7 +1023,7 @@ class CanvasWidget(QWidget):
 
         # Connect to source node
         if self.draw_source_node is not None:
-            self._add_connection(self.draw_source_node, node_id)
+            self._add_connection_internal(self.draw_source_node, node_id)
 
         # Move source to new node for chaining
         self.draw_source_node = node_id
@@ -720,6 +1042,8 @@ class CanvasWidget(QWidget):
         """Delete all selected nodes"""
         if not self.selected_nodes:
             return
+
+        self._save_to_history()  # Save state before modification
 
         # Sort indices in descending order so we can delete without index shifting issues
         indices_to_remove = sorted(self.selected_nodes, reverse=True)
@@ -796,7 +1120,92 @@ class CanvasWidget(QWidget):
         self.node_count_changed.emit(0)
         self.connection_count_changed.emit(0)
         self.displacements_changed.emit(False)
+        # Reset history
+        self.init_history()
         self.update()
+
+    def save_state_snapshot(self) -> dict:
+        """Create a deep copy of current structure state for undo/reset"""
+        return {
+            'nodes': [(n.x, n.y) for n in self.nodes],
+            'connections': list(self.connections),
+            'displacements': list(self.displacements) if self.displacements else None,
+            'original_positions': list(self.original_positions) if self.original_positions else None,
+        }
+
+    def restore_state_snapshot(self, snapshot: dict):
+        """Restore structure from a snapshot"""
+        # Clear current state (but preserve view settings)
+        self.nodes.clear()
+        self.connections.clear()
+        self.selected_nodes.clear()
+        self.connect_first_node = None
+        self.hovered_edge = None
+        self.hovered_node = None
+        self.draw_source_node = None
+        self.mouse_pos = None
+        self.selection_box_start = None
+        self.selection_box_end = None
+        self.nodes_in_selection_box.clear()
+
+        # Restore nodes
+        for i, (x, y) in enumerate(snapshot['nodes']):
+            node = Node(x, y, i)
+            self.nodes.append(node)
+
+        # Restore connections
+        self.connections = list(snapshot['connections'])
+
+        # Restore displacements
+        if snapshot['displacements']:
+            self.displacements = list(snapshot['displacements'])
+            self.original_positions = list(snapshot['original_positions']) if snapshot['original_positions'] else [(n.x, n.y) for n in self.nodes]
+            self.displacement_scale = 0.0
+        else:
+            self.displacements = None
+            self.original_positions = None
+            self.displacement_scale = 0.0
+
+        # Emit signals
+        self.selection_changed.emit(False)
+        self.node_count_changed.emit(len(self.nodes))
+        self.connection_count_changed.emit(len(self.connections))
+        self.displacements_changed.emit(self.has_displacements())
+        self.update()
+
+    def _save_to_history(self):
+        """Save current state to history for undo/redo"""
+        snapshot = self.save_state_snapshot()
+        self.history.save_state(snapshot)
+        self._emit_history_changed()
+
+    def _emit_history_changed(self):
+        """Emit signal with current undo/redo availability"""
+        self.history_changed.emit(self.history.can_undo(), self.history.can_redo())
+
+    def undo(self) -> bool:
+        """Undo the last action, returns True if successful"""
+        state = self.history.undo()
+        if state:
+            self.restore_state_snapshot(state)
+            self._emit_history_changed()
+            return True
+        return False
+
+    def redo(self) -> bool:
+        """Redo the last undone action, returns True if successful"""
+        state = self.history.redo()
+        if state:
+            self.restore_state_snapshot(state)
+            self._emit_history_changed()
+            return True
+        return False
+
+    def init_history(self):
+        """Initialize history with current state (call after import or clear)"""
+        snapshot = self.save_state_snapshot()
+        self.history.initialize(snapshot)
+        self._emit_history_changed()
 
     def get_export_data(self) -> dict | None:
         if len(self.nodes) == 0:
@@ -836,6 +1245,16 @@ class CanvasWidget(QWidget):
             comma = "," if i < len(self.connections) - 1 else ""
             lines.append(f"    [{a}, {b}]{comma}")
         lines.append("]")
+
+        # Displacements (if available)
+        if self.displacements and len(self.displacements) == len(self.nodes):
+            lines.append("")
+            lines.append("# Displacements (dx, dy per node)")
+            lines.append("displacements = [")
+            for i, (dx, dy) in enumerate(self.displacements):
+                comma = "," if i < len(self.displacements) - 1 else ""
+                lines.append(f"    [{dx:.6f}, {dy:.6f}]{comma}")
+            lines.append("]")
 
         return "\n".join(lines)
 
@@ -911,6 +1330,8 @@ class CanvasWidget(QWidget):
             self.node_count_changed.emit(len(self.nodes))
             self.connection_count_changed.emit(len(self.connections))
             self.displacements_changed.emit(self.has_displacements())
+            # Initialize history with imported state
+            self.init_history()
             self.update()
             return True
 

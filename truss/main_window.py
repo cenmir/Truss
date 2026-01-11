@@ -35,6 +35,10 @@ class MainWindow(QMainWindow):
         self.exportBtn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.importBtn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.clearBtn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.resetBtn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+
+        # State for reset functionality
+        self.imported_state: dict | None = None
 
         # Setup scale edit validator
         self.scaleEdit.setValidator(QDoubleValidator(0.0, 1000.0, 2))
@@ -54,8 +58,11 @@ class MainWindow(QMainWindow):
         self.exportBtn.clicked.connect(self._export_data)
         self.importBtn.clicked.connect(self._import_data)
         self.clearBtn.clicked.connect(self._clear_all)
+        self.resetBtn.clicked.connect(self._reset_to_imported)
         self.showGridCheckbox.toggled.connect(self.canvas.set_grid_visible)
         self.snapToGridCheckbox.toggled.connect(self.canvas.set_snap_to_grid)
+        self.showNodeNumbersCheckbox.toggled.connect(self.canvas.set_show_node_numbers)
+        self.showElementNumbersCheckbox.toggled.connect(self.canvas.set_show_element_numbers)
 
         # Canvas signals
         self.canvas.node_count_changed.connect(self._update_status)
@@ -72,6 +79,16 @@ class MainWindow(QMainWindow):
 
     def keyPressEvent(self, event):
         key = event.key()
+        modifiers = event.modifiers()
+
+        # Ctrl+Z for undo, Ctrl+Y for redo
+        if modifiers & Qt.KeyboardModifier.ControlModifier:
+            if key == Qt.Key.Key_Z:
+                self._undo()
+                return
+            elif key == Qt.Key.Key_Y:
+                self._redo()
+                return
 
         if key == Qt.Key.Key_Space:
             self._toggle_draw_mode()
@@ -87,6 +104,14 @@ class MainWindow(QMainWindow):
             self._import_data()
         else:
             super().keyPressEvent(event)
+
+    def _undo(self):
+        """Undo the last action"""
+        self.canvas.undo()
+
+    def _redo(self):
+        """Redo the last undone action"""
+        self.canvas.redo()
 
     def _toggle_draw_mode(self):
         if self.canvas.mode == Mode.DRAW:
@@ -118,6 +143,7 @@ class MainWindow(QMainWindow):
 
     def _on_selection_changed(self, has_selection: bool):
         self.deleteNodeBtn.setEnabled(has_selection)
+        self._update_status()
 
     def _on_grid_toggled(self, visible: bool):
         self.showGridCheckbox.setChecked(visible)
@@ -148,7 +174,17 @@ class MainWindow(QMainWindow):
     def _update_status(self, _=None):
         node_count = len(self.canvas.nodes)
         conn_count = len(self.canvas.connections)
-        self.statusbar.showMessage(f"Nodes: {node_count} | Connections: {conn_count}")
+        base_msg = f"Nodes: {node_count} | Connections: {conn_count}"
+
+        # Show selected node info if single node selected
+        node_info = self.canvas.get_selected_node_info()
+        if node_info:
+            msg = f"{base_msg} | Node {node_info['index']}: ({node_info['x']:.1f}, {node_info['y']:.1f})"
+            if 'dx' in node_info:
+                msg += f" | Disp: ({node_info['dx']:.4f}, {node_info['dy']:.4f})"
+            self.statusbar.showMessage(msg)
+        else:
+            self.statusbar.showMessage(base_msg)
 
     def _export_data(self):
         text = self.canvas.export_to_text()
@@ -188,6 +224,10 @@ class MainWindow(QMainWindow):
                 text = f.read()
 
             if self.canvas.import_from_text(text):
+                # Save imported state for reset functionality
+                self.imported_state = self.canvas.save_state_snapshot()
+                self.resetBtn.setEnabled(True)
+
                 n = len(self.canvas.nodes)
                 c = len(self.canvas.connections)
                 has_disp = self.canvas.has_displacements()
@@ -216,3 +256,23 @@ class MainWindow(QMainWindow):
 
         if reply == QMessageBox.StandardButton.Yes:
             self.canvas.clear_all()
+            self.imported_state = None
+            self.resetBtn.setEnabled(False)
+
+    def _reset_to_imported(self):
+        """Reset structure to the last imported state"""
+        if self.imported_state is None:
+            return
+
+        reply = QMessageBox.question(
+            self,
+            "Reset to Imported",
+            "Are you sure you want to reset to the imported state? All changes will be lost.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No
+        )
+
+        if reply == QMessageBox.StandardButton.Yes:
+            self.canvas.restore_state_snapshot(self.imported_state)
+            # Reset displacement slider
+            self.scaleSlider.setValue(0)

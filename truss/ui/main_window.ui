@@ -115,6 +115,16 @@
         </widget>
        </item>
        <item>
+        <widget class="QPushButton" name="resetBtn">
+         <property name="text">
+          <string>Reset to Imported</string>
+         </property>
+         <property name="enabled">
+          <bool>false</bool>
+         </property>
+        </widget>
+       </item>
+       <item>
         <widget class="Line" name="line_4">
          <property name="orientation">
           <enum>Qt::Orientation::Horizontal</enum>
@@ -146,6 +156,27 @@
         <widget class="QCheckBox" name="snapToGridCheckbox">
          <property name="text">
           <string>Snap to Grid</string>
+         </property>
+        </widget>
+       </item>
+       <item>
+        <widget class="Line" name="line_6">
+         <property name="orientation">
+          <enum>Qt::Orientation::Horizontal</enum>
+         </property>
+        </widget>
+       </item>
+       <item>
+        <widget class="QCheckBox" name="showNodeNumbersCheckbox">
+         <property name="text">
+          <string>Show Node Numbers</string>
+         </property>
+        </widget>
+       </item>
+       <item>
+        <widget class="QCheckBox" name="showElementNumbersCheckbox">
+         <property name="text">
+          <string>Show Element Numbers</string>
          </property>
         </widget>
        </item>
