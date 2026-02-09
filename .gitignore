@@ -25,3 +25,11 @@ Thumbs.db
 
 # Project specific
 *.dill
+DeCasteljau.m
+BezierBernsteinBasis.m
+main.m
+.claude/settings.local.json
+MATLAB_xjVvXV8i8T.png
+output.png
+CLAUDE.md
+todo.md

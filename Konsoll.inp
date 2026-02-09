@@ -1,0 +1,85 @@
+*HEADING
+** Truss model exported from Truss application
+**
+** PARTS
+**
+*Part, name=TrussModel
+*Node
+      1, 440.0, 140.0
+      2, 0.0, 140.0
+      3, 0.0, 0.0
+      4, 80.0, 0.0
+      5, 340.0, 60.0
+      6, 80.0, 80.0
+      7, 340.0, 140.0
+      8, 220.0, 140.0
+      9, 220.0, 20.0
+*Element, type=T2D2
+      1, 3, 4
+      2, 5, 1
+      3, 2, 6
+      4, 5, 7
+      5, 2, 8
+      6, 8, 7
+      7, 7, 1
+      8, 4, 6
+      9, 6, 8
+      10, 8, 9
+      11, 4, 9
+      12, 9, 5
+      13, 5, 8
+      14, 6, 9
+      15, 6, 3
+*Nset, nset=AllNodes, generate
+  1, 9, 1
+*Elset, elset=AllElements, generate
+  1, 15, 1
+** Section: TrussSection
+*Solid Section, elset=AllElements, material=Material1
+  100.0,
+*End Part
+**
+** ASSEMBLY
+**
+*Assembly, name=Assembly
+**
+*Instance, name=TrussInstance, part=TrussModel
+*End Instance
+*Nset, nset=BC-Node-2, instance=TrussInstance
+  2,
+*Nset, nset=BC-Node-3, instance=TrussInstance
+  3,
+*Nset, nset=Load-Node-1, instance=TrussInstance
+  1,
+*End Assembly
+**
+** MATERIALS
+**
+*Material, name=Material1
+*Elastic
+  210000.0, 0.3
+**
+** BOUNDARY CONDITIONS
+**
+*Boundary
+  TrussInstance.2, 1, 1
+*Boundary
+  TrussInstance.2, 2, 2
+*Boundary
+  TrussInstance.3, 1, 1
+**
+** STEP: LoadStep
+**
+*Step, name=LoadStep, perturbation
+*Static
+**
+** LOADS
+**
+*Cload
+  TrussInstance.1, 2, -500.0
+**
+** OUTPUT REQUESTS
+**
+*Output, field, variable=PRESELECT
+*Output, history, variable=PRESELECT
+*End Step
