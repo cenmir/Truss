@@ -19,6 +19,7 @@ class TrussResults:
     element_stresses: np.ndarray  # (n_elements,) axial stresses
     element_strains: np.ndarray  # (n_elements,) axial strains
     element_deformations: np.ndarray  # (n_elements,) axial deformations
+    nodal_loads: np.ndarray  # (n_nodes, 2) computed load field f = K*u
 
 
 class TrussSolverError(Exception):
@@ -273,6 +274,9 @@ class TrussSolver:
         # Compute reactions (internal forces at constrained DOFs)
         reactions = self.K @ u - f
 
+        # Compute the full load field f = K*u (includes reactions at constrained DOFs)
+        nodal_loads = self.K @ u
+
         # Compute element forces, stresses, strains
         element_forces = np.zeros(self.n_elements)
         element_stresses = np.zeros(self.n_elements)
@@ -315,7 +319,8 @@ class TrussSolver:
             element_forces=element_forces,
             element_stresses=element_stresses,
             element_strains=element_strains,
-            element_deformations=element_deformations
+            element_deformations=element_deformations,
+            nodal_loads=nodal_loads.reshape(-1, 2)
         )
 
         self.solution_computed = True

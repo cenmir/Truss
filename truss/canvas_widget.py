@@ -129,6 +129,7 @@ class CanvasWidget(QWidget):
     node_count_changed = pyqtSignal(int)
     connection_count_changed = pyqtSignal(int)
     selection_changed = pyqtSignal(bool)  # True if a node is selected
+    element_selection_changed = pyqtSignal(bool)  # True if an element is selected
     mode_changed = pyqtSignal(Mode)
     grid_toggled = pyqtSignal(bool)  # Emitted when grid visibility changes
     displacements_changed = pyqtSignal(bool)  # True if displacements available
@@ -147,7 +148,8 @@ class CanvasWidget(QWidget):
         self.nodes: list[Node] = []
         self.connections: list[tuple[int, int]] = []
         self.mode = Mode.NORMAL
-        self.selected_nodes: set[int] = set()  # Multi-selection
+        self.selected_nodes: set[int] = set()  # Multi-selection (node indices)
+        self.selected_elements: set[int] = set()  # Multi-selection (element indices)
         self.dragging = False
         self.drag_start_positions: dict[int, tuple[float, float]] = {}  # For group drag
 
@@ -203,6 +205,7 @@ class CanvasWidget(QWidget):
         self.element_strains: list[float] | None = None
         self.element_deformations: list[float] | None = None
         self.nodal_reactions: list[tuple[float, float]] | None = None
+        self.nodal_loads: list[tuple[float, float]] | None = None  # f = K*u per node
 
         # Boundary conditions: dict of node_idx -> (bc_x, bc_y)
         # None = free, 0.0 = fixed, other float = prescribed displacement
@@ -243,6 +246,11 @@ class CanvasWidget(QWidget):
                     self.nodes[idx].selected = False
             self.selected_nodes.clear()
             self.selection_changed.emit(False)
+
+        # Clear element selection when entering non-NORMAL modes
+        if mode != Mode.NORMAL:
+            self.selected_elements.clear()
+            self.element_selection_changed.emit(False)
 
         if self.connect_first_node is not None:
             self.nodes[self.connect_first_node].marked_for_connect = False
@@ -357,6 +365,18 @@ class CanvasWidget(QWidget):
             return self.displacements[node_idx]
         return None
 
+    def set_node_position(self, node_idx: int, x: float, y: float):
+        """Set the position of a specific node and save undo state"""
+        if 0 <= node_idx < len(self.nodes):
+            self._save_undo_state()
+            self.nodes[node_idx].x = x
+            self.nodes[node_idx].y = y
+            # Update original positions if they exist
+            if self.original_positions and node_idx < len(self.original_positions):
+                self.original_positions[node_idx] = (x, y)
+            self.node_moved.emit()
+            self.update()
+
     def get_selected_node_info(self) -> dict | None:
         """Get info for single selected node, or None if 0 or multiple selected"""
         if len(self.selected_nodes) != 1:
@@ -374,6 +394,55 @@ class CanvasWidget(QWidget):
             dx, dy = self.displacements[idx]
             info['dx'] = dx
             info['dy'] = dy
+        if self.nodal_loads and idx < len(self.nodal_loads):
+            fx, fy = self.nodal_loads[idx]
+            info['fx'] = fx
+            info['fy'] = fy
+        return info
+
+    def get_selected_element_info(self) -> dict | None:
+        """Get info for single selected element, or None if 0 or multiple selected
+
+        Returns dict with:
+            - index: element index (0-based internally, but displayed as 1-based)
+            - node1: first node index (0-based)
+            - node2: second node index (0-based)
+            - length: element length
+            - force: element force (if solver results available)
+            - stress: element stress (if solver results available)
+            - strain: element strain (if solver results available)
+        """
+        if len(self.selected_elements) != 1:
+            return None
+        elem_idx = next(iter(self.selected_elements))
+        if elem_idx >= len(self.connections):
+            return None
+
+        n1_idx, n2_idx = self.connections[elem_idx]
+        if n1_idx >= len(self.nodes) or n2_idx >= len(self.nodes):
+            return None
+
+        node1 = self.nodes[n1_idx]
+        node2 = self.nodes[n2_idx]
+
+        # Calculate element length
+        length = math.sqrt((node2.x - node1.x)**2 + (node2.y - node1.y)**2)
+
+        info = {
+            'index': elem_idx,
+            'node1': n1_idx,
+            'node2': n2_idx,
+            'length': length,
+        }
+
+        # Add solver results if available
+        if self.element_forces is not None and elem_idx < len(self.element_forces):
+            info['force'] = self.element_forces[elem_idx]
+        if self.element_stresses is not None and elem_idx < len(self.element_stresses):
+            info['stress'] = self.element_stresses[elem_idx]
+        if self.element_strains is not None and elem_idx < len(self.element_strains):
+            info['strain'] = self.element_strains[elem_idx]
+
         return info
 
     def set_displacement_scale(self, scale: float):
@@ -475,13 +544,16 @@ class CanvasWidget(QWidget):
                            element_stresses: list,
                            element_strains: list,
                            element_deformations: list,
-                           nodal_reactions: list):
+                           nodal_reactions: list,
+                           nodal_loads: list = None):
         """Store solver results for visualization"""
         self.element_forces = list(element_forces)
         self.element_stresses = list(element_stresses)
         self.element_strains = list(element_strains)
         self.element_deformations = list(element_deformations)
         self.nodal_reactions = [(r[0], r[1]) for r in nodal_reactions]
+        if nodal_loads is not None:
+            self.nodal_loads = [(f[0], f[1]) for f in nodal_loads]
         self.update()
 
     def clear_solver_results(self):
@@ -491,6 +563,7 @@ class CanvasWidget(QWidget):
         self.element_strains = None
         self.element_deformations = None
         self.nodal_reactions = None
+        self.nodal_loads = None
         self.update()
 
     def set_show_element_numbers(self, show: bool):
@@ -628,9 +701,20 @@ class CanvasWidget(QWidget):
                 node1 = self.nodes[idx1]
                 node2 = self.nodes[idx2]
 
+                # Check if this element is selected
+                is_selected = iel in self.selected_elements
+
                 # Highlight hovered edge in connect mode
                 if self.mode == Mode.CONNECT and self.hovered_edge == (idx1, idx2):
                     pen = QPen(QColor(255, 0, 0), 4)  # Red, thicker
+                    painter.setPen(pen)
+                    painter.drawLine(
+                        int(node1.x), int(node1.y),
+                        int(node2.x), int(node2.y)
+                    )
+                elif is_selected:
+                    # Draw selected element with highlight color (blue, thicker)
+                    pen = QPen(QColor(0, 100, 255), 4)  # Blue, thicker
                     painter.setPen(pen)
                     painter.drawLine(
                         int(node1.x), int(node1.y),
@@ -1029,8 +1113,8 @@ class CanvasWidget(QWidget):
             self.update()
 
     def _handle_normal_click(self, x: float, y: float, ctrl_held: bool, screen_x: float, screen_y: float):
-        """Handle click in normal mode with multi-selection support"""
-        # Find clicked node
+        """Handle click in normal mode with multi-selection support for nodes and elements"""
+        # Find clicked node (nodes have priority over elements)
         clicked_node = None
         for i in range(len(self.nodes) - 1, -1, -1):
             if self.nodes[i].contains_point(x, y):
@@ -1038,6 +1122,9 @@ class CanvasWidget(QWidget):
                 break
 
         if clicked_node is not None:
+            # Clear element selection when clicking on a node
+            self._clear_element_selection()
+
             if ctrl_held:
                 # Toggle selection of clicked node
                 if clicked_node in self.selected_nodes:
@@ -1065,20 +1152,38 @@ class CanvasWidget(QWidget):
                 idx: (self.nodes[idx].x, self.nodes[idx].y)
                 for idx in self.selected_nodes
             }
+            self.selection_changed.emit(len(self.selected_nodes) > 0)
         else:
-            # Clicked on empty space
-            if not ctrl_held:
-                # Clear selection and start selection box
-                for idx in self.selected_nodes:
-                    if idx < len(self.nodes):
-                        self.nodes[idx].selected = False
-                self.selected_nodes.clear()
+            # No node clicked - check for element click
+            clicked_element = self._find_clicked_element(x, y)
 
-            # Start selection box (in screen coordinates)
-            self.selection_box_start = QPointF(screen_x, screen_y)
-            self.selection_box_end = QPointF(screen_x, screen_y)
+            if clicked_element is not None:
+                # Clear node selection when clicking on an element
+                self._clear_node_selection()
 
-        self.selection_changed.emit(len(self.selected_nodes) > 0)
+                if ctrl_held:
+                    # Toggle selection of clicked element
+                    if clicked_element in self.selected_elements:
+                        self.selected_elements.remove(clicked_element)
+                    else:
+                        self.selected_elements.add(clicked_element)
+                else:
+                    # Clear element selection and select only this element
+                    self.selected_elements.clear()
+                    self.selected_elements.add(clicked_element)
+
+                self.element_selection_changed.emit(len(self.selected_elements) > 0)
+            else:
+                # Clicked on empty space
+                if not ctrl_held:
+                    # Clear both selections and start selection box
+                    self._clear_node_selection()
+                    self._clear_element_selection()
+
+                # Start selection box (in screen coordinates)
+                self.selection_box_start = QPointF(screen_x, screen_y)
+                self.selection_box_end = QPointF(screen_x, screen_y)
+
         self.update()
 
     def _update_nodes_in_selection_box(self):
@@ -1668,6 +1773,38 @@ class CanvasWidget(QWidget):
         if old_hovered != self.hovered_edge:
             self.update()
 
+    def _find_clicked_element(self, x: float, y: float, threshold: float = 5.0) -> int | None:
+        """Find element index at position (x, y), or None if no element clicked"""
+        min_dist = threshold
+        clicked_element = None
+
+        for elem_idx, (idx1, idx2) in enumerate(self.connections):
+            if idx1 < len(self.nodes) and idx2 < len(self.nodes):
+                node1 = self.nodes[idx1]
+                node2 = self.nodes[idx2]
+                dist = self._point_to_line_distance(x, y, node1.x, node1.y, node2.x, node2.y)
+                if dist < min_dist:
+                    min_dist = dist
+                    clicked_element = elem_idx
+
+        return clicked_element
+
+    def _clear_element_selection(self):
+        """Clear element selection and emit signal"""
+        if self.selected_elements:
+            self.selected_elements.clear()
+            self.element_selection_changed.emit(False)
+            self.update()
+
+    def _clear_node_selection(self):
+        """Clear node selection and emit signal"""
+        if self.selected_nodes:
+            for idx in self.selected_nodes:
+                if idx < len(self.nodes):
+                    self.nodes[idx].selected = False
+            self.selected_nodes.clear()
+            self.selection_changed.emit(False)
+
     def _handle_connect_click(self, x: float, y: float):
         """Handle click in connectivity mode"""
         # First check if clicking on a node (priority over edges)
@@ -1864,6 +2001,7 @@ class CanvasWidget(QWidget):
         self.nodes.clear()
         self.connections.clear()
         self.selected_nodes.clear()
+        self.selected_elements.clear()
         self.connect_first_node = None
         self.hovered_edge = None
         self.hovered_node = None
@@ -1884,6 +2022,7 @@ class CanvasWidget(QWidget):
         self.element_strains = None
         self.element_deformations = None
         self.nodal_reactions = None
+        self.nodal_loads = None
         # Reset view (keep origin centered)
         self.zoom_level = 1.0
         self.pan_offset = QPointF(self.width() / 2, self.height() / 2)
@@ -2003,12 +2142,24 @@ class CanvasWidget(QWidget):
             "connections": connections,
         }
 
-    def export_to_text(self) -> str | None:
-        """Export data as text for copy-pasting into code"""
+    def export_to_text(self, E: float = None, A: float = None) -> str | None:
+        """Export data as text for copy-pasting into code
+
+        Args:
+            E: Young's modulus in MPa (optional)
+            A: Cross-sectional area in mm^2 (optional)
+        """
         if len(self.nodes) == 0:
             return None
 
         lines = []
+
+        # Material properties (if provided)
+        if E is not None and A is not None:
+            lines.append("# Material properties")
+            lines.append(f"E = {E}  # Young's modulus (MPa)")
+            lines.append(f"A = {A}  # Cross-sectional area (mm^2)")
+            lines.append("")
 
         # Coordinates
         coords = [[node.x, node.y] for node in self.nodes]
@@ -2100,17 +2251,41 @@ class CanvasWidget(QWidget):
                 lines.append(f"    {d:.6f}{comma}")
             lines.append("]")
 
+        if self.nodal_loads is not None and len(self.nodal_loads) == len(self.nodes):
+            lines.append("")
+            lines.append("# Nodal loads f=K*u (fx, fy per node in N)")
+            lines.append("nodal_loads = [")
+            for i, (fx, fy) in enumerate(self.nodal_loads):
+                comma = "," if i < len(self.nodal_loads) - 1 else ""
+                lines.append(f"    [{fx:.6f}, {fy:.6f}]{comma}")
+            lines.append("]")
+
         return "\n".join(lines)
 
-    def import_from_text(self, text: str) -> bool:
-        """Import data from text file"""
+    def import_from_text(self, text: str) -> tuple[bool, dict]:
+        """Import data from text file
+
+        Returns:
+            Tuple of (success, material_props) where material_props is a dict
+            with optional 'E' and 'A' keys if found in the file.
+        """
         import re
 
+        material_props = {}
+
         try:
+            # Parse material properties (E and A)
+            e_match = re.search(r'^E\s*=\s*([\d.]+)', text, re.MULTILINE)
+            a_match = re.search(r'^A\s*=\s*([\d.]+)', text, re.MULTILINE)
+            if e_match:
+                material_props['E'] = float(e_match.group(1))
+            if a_match:
+                material_props['A'] = float(a_match.group(1))
+
             # Find all [x, y] pairs in coordinates section
             coord_start = text.find("coordinates")
             if coord_start == -1:
-                return False
+                return False, material_props
 
             # Find the section between coordinates = [ and the matching ]
             coord_section = text[coord_start:]
@@ -2122,7 +2297,7 @@ class CanvasWidget(QWidget):
                     coordinates.append(values[:2])
 
             if not coordinates:
-                return False
+                return False, material_props
 
             # Find all [i, j] pairs in connections section (1-based in file, convert to 0-based)
             conn_start = text.find("connections")
@@ -2230,6 +2405,7 @@ class CanvasWidget(QWidget):
             self.element_strains = None
             self.element_deformations = None
             self.nodal_reactions = None
+            self.nodal_loads = None
 
             # Parse element_forces
             ef_start = text.find("element_forces")
@@ -2276,9 +2452,22 @@ class CanvasWidget(QWidget):
             edef_start = text.find("element_deformations")
             if edef_start != -1:
                 edef_section = text[edef_start:]
+                # Limit section to stop at nodal_loads
+                idx = edef_section.find("nodal_loads")
+                if idx != -1:
+                    edef_section = edef_section[:idx]
                 edef_values = re.findall(r'[\s,](-?[\d.]+(?:[eE][+-]?\d+)?)[\s,\]]', edef_section)
                 if edef_values and len(edef_values) == len(self.connections):
                     self.element_deformations = [float(v) for v in edef_values]
+
+            # Parse nodal_loads (fx, fy pairs)
+            nl_start = text.find("nodal_loads")
+            if nl_start != -1:
+                nl_section = text[nl_start:]
+                # Match [fx, fy] pairs
+                nl_rows = re.findall(r'\[([\d.\-e]+),\s*([\d.\-e]+)\]', nl_section)
+                if nl_rows and len(nl_rows) == len(self.nodes):
+                    self.nodal_loads = [(float(row[0]), float(row[1])) for row in nl_rows]
 
             self.node_count_changed.emit(len(self.nodes))
             self.connection_count_changed.emit(len(self.connections))
@@ -2286,7 +2475,398 @@ class CanvasWidget(QWidget):
             # Initialize history with imported state
             self.init_history()
             self.update()
-            return True
+            return True, material_props
 
         except Exception:
-            return False
+            return False, material_props
+
+    def export_to_inp(self, E: float = 210000.0, A: float = 100.0) -> str | None:
+        """Export data as Abaqus .inp file format for ANSA compatibility
+
+        Args:
+            E: Young's modulus in MPa (default 210000)
+            A: Cross-sectional area in mm^2 (default 100)
+
+        Returns:
+            String content of .inp file, or None if no nodes
+        """
+        if len(self.nodes) == 0:
+            return None
+
+        lines = []
+
+        # Heading
+        lines.append("*HEADING")
+        lines.append("** Truss model exported from Truss application")
+        lines.append("**")
+
+        # Part definition
+        lines.append("** PARTS")
+        lines.append("**")
+        lines.append("*Part, name=TrussModel")
+
+        # Nodes (1-based indexing)
+        lines.append("*Node")
+        for i, node in enumerate(self.nodes):
+            lines.append(f"      {i + 1}, {node.x}, {node.y}")
+
+        # Elements (1-based indexing for both element ID and node IDs)
+        if self.connections:
+            lines.append("*Element, type=T2D2")
+            for i, (n1, n2) in enumerate(self.connections):
+                lines.append(f"      {i + 1}, {n1 + 1}, {n2 + 1}")
+
+            # Node and element sets
+            lines.append(f"*Nset, nset=AllNodes, generate")
+            lines.append(f"  1, {len(self.nodes)}, 1")
+            lines.append(f"*Elset, elset=AllElements, generate")
+            lines.append(f"  1, {len(self.connections)}, 1")
+
+            # Section assignment
+            lines.append("** Section: TrussSection")
+            lines.append("*Solid Section, elset=AllElements, material=Material1")
+            lines.append(f"  {A},")
+
+        lines.append("*End Part")
+        lines.append("**")
+
+        # Assembly
+        lines.append("** ASSEMBLY")
+        lines.append("**")
+        lines.append("*Assembly, name=Assembly")
+        lines.append("**")
+        lines.append("*Instance, name=TrussInstance, part=TrussModel")
+        lines.append("*End Instance")
+
+        # Create node sets for boundary conditions in assembly
+        if self.boundary_conditions:
+            for node_idx, (bc_x, bc_y) in self.boundary_conditions.items():
+                lines.append(f"*Nset, nset=BC-Node-{node_idx + 1}, instance=TrussInstance")
+                lines.append(f"  {node_idx + 1},")
+
+        # Create node sets for loads in assembly
+        if self.point_loads:
+            for node_idx in self.point_loads:
+                lines.append(f"*Nset, nset=Load-Node-{node_idx + 1}, instance=TrussInstance")
+                lines.append(f"  {node_idx + 1},")
+
+        lines.append("*End Assembly")
+        lines.append("**")
+
+        # Materials
+        lines.append("** MATERIALS")
+        lines.append("**")
+        lines.append("*Material, name=Material1")
+        lines.append("*Elastic")
+        lines.append(f"  {E}, 0.3")
+
+        # Boundary conditions (outside step - initial conditions)
+        if self.boundary_conditions:
+            lines.append("**")
+            lines.append("** BOUNDARY CONDITIONS")
+            lines.append("**")
+            for node_idx, (bc_x, bc_y) in self.boundary_conditions.items():
+                node_name = f"TrussInstance.{node_idx + 1}"
+                # bc_x = 0 means fixed in X, bc_y = 0 means fixed in Y
+                # None means free
+                if bc_x is not None and bc_x == 0:
+                    lines.append("*Boundary")
+                    lines.append(f"  {node_name}, 1, 1")
+                if bc_y is not None and bc_y == 0:
+                    lines.append("*Boundary")
+                    lines.append(f"  {node_name}, 2, 2")
+                # Prescribed displacement (non-zero)
+                if bc_x is not None and bc_x != 0:
+                    lines.append("*Boundary")
+                    lines.append(f"  {node_name}, 1, 1, {bc_x}")
+                if bc_y is not None and bc_y != 0:
+                    lines.append("*Boundary")
+                    lines.append(f"  {node_name}, 2, 2, {bc_y}")
+
+        # Step with loads
+        lines.append("**")
+        lines.append("** STEP: LoadStep")
+        lines.append("**")
+        lines.append("*Step, name=LoadStep, perturbation")
+        lines.append("*Static")
+
+        # Concentrated loads
+        if self.point_loads:
+            lines.append("**")
+            lines.append("** LOADS")
+            lines.append("**")
+            for node_idx, (fx, fy) in self.point_loads.items():
+                node_name = f"TrussInstance.{node_idx + 1}"
+                if fx != 0:
+                    lines.append("*Cload")
+                    lines.append(f"  {node_name}, 1, {fx}")
+                if fy != 0:
+                    lines.append("*Cload")
+                    lines.append(f"  {node_name}, 2, {fy}")
+
+        # Output requests
+        lines.append("**")
+        lines.append("** OUTPUT REQUESTS")
+        lines.append("**")
+        lines.append("*Output, field, variable=PRESELECT")
+        lines.append("*Output, history, variable=PRESELECT")
+        lines.append("*End Step")
+
+        return "\n".join(lines)
+
+    def import_from_inp(self, text: str) -> tuple[bool, dict]:
+        """Import data from Abaqus .inp file format
+
+        Args:
+            text: Content of .inp file
+
+        Returns:
+            Tuple of (success, material_properties_dict)
+            material_properties_dict contains 'E' and 'A' if found
+        """
+        import re
+
+        material_props = {}
+
+        try:
+            # Parse nodes: *Node followed by lines of "id, x, y"
+            nodes = {}
+            lines = text.split('\n')
+            in_node_section = False
+            in_element_section = False
+            element_type = None
+
+            coordinates = []
+            connections = []
+            boundary_conditions = {}
+            point_loads = {}
+
+            i = 0
+            while i < len(lines):
+                line = lines[i].strip()
+
+                # Skip comments
+                if line.startswith('**'):
+                    i += 1
+                    continue
+
+                # Check for keywords
+                if line.startswith('*'):
+                    keyword = line.split(',')[0].upper()
+
+                    if keyword == '*NODE':
+                        in_node_section = True
+                        in_element_section = False
+                        i += 1
+                        continue
+                    elif keyword == '*ELEMENT':
+                        in_node_section = False
+                        in_element_section = True
+                        # Check element type
+                        if 'TYPE=T2D2' in line.upper() or 'TYPE=T3D2' in line.upper():
+                            element_type = 'TRUSS'
+                        else:
+                            element_type = 'OTHER'
+                        i += 1
+                        continue
+                    elif keyword in ('*NSET', '*ELSET', '*SOLID', '*END', '*PART',
+                                    '*ASSEMBLY', '*INSTANCE', '*MATERIAL', '*ELASTIC',
+                                    '*BOUNDARY', '*STEP', '*STATIC', '*CLOAD', '*OUTPUT',
+                                    '*HEADING', '*PREPRINT'):
+                        in_node_section = False
+                        in_element_section = False
+
+                        # Parse material properties
+                        if keyword == '*ELASTIC':
+                            i += 1
+                            if i < len(lines):
+                                elastic_line = lines[i].strip()
+                                if elastic_line and not elastic_line.startswith('*'):
+                                    parts = elastic_line.split(',')
+                                    if len(parts) >= 1:
+                                        try:
+                                            material_props['E'] = float(parts[0].strip())
+                                        except ValueError:
+                                            pass
+                            continue
+
+                        # Parse solid section for area
+                        if keyword == '*SOLID':
+                            i += 1
+                            if i < len(lines):
+                                section_line = lines[i].strip()
+                                if section_line and not section_line.startswith('*'):
+                                    parts = section_line.split(',')
+                                    if len(parts) >= 1:
+                                        try:
+                                            material_props['A'] = float(parts[0].strip())
+                                        except ValueError:
+                                            pass
+                            continue
+
+                        # Parse boundary conditions
+                        if keyword == '*BOUNDARY':
+                            i += 1
+                            while i < len(lines):
+                                bc_line = lines[i].strip()
+                                if bc_line.startswith('*') or not bc_line:
+                                    break
+                                if bc_line.startswith('**'):
+                                    i += 1
+                                    continue
+                                # Parse: node_ref, dof_first, dof_last[, value]
+                                parts = bc_line.split(',')
+                                if len(parts) >= 3:
+                                    node_ref = parts[0].strip()
+                                    # Extract node number from reference like "TrussInstance.1" or just "1"
+                                    node_match = re.search(r'(\d+)$', node_ref)
+                                    if node_match:
+                                        node_idx = int(node_match.group(1)) - 1  # Convert to 0-based
+                                        dof_first = int(parts[1].strip())
+                                        value = 0.0
+                                        if len(parts) >= 4 and parts[3].strip():
+                                            try:
+                                                value = float(parts[3].strip())
+                                            except ValueError:
+                                                pass
+
+                                        # Initialize BC entry if not exists
+                                        if node_idx not in boundary_conditions:
+                                            boundary_conditions[node_idx] = (None, None)
+
+                                        bc_x, bc_y = boundary_conditions[node_idx]
+                                        if dof_first == 1:
+                                            bc_x = value
+                                        elif dof_first == 2:
+                                            bc_y = value
+                                        boundary_conditions[node_idx] = (bc_x, bc_y)
+                                i += 1
+                            continue
+
+                        # Parse concentrated loads
+                        if keyword == '*CLOAD':
+                            i += 1
+                            while i < len(lines):
+                                load_line = lines[i].strip()
+                                if load_line.startswith('*') or not load_line:
+                                    break
+                                if load_line.startswith('**'):
+                                    i += 1
+                                    continue
+                                # Parse: node_ref, dof, value
+                                parts = load_line.split(',')
+                                if len(parts) >= 3:
+                                    node_ref = parts[0].strip()
+                                    node_match = re.search(r'(\d+)$', node_ref)
+                                    if node_match:
+                                        node_idx = int(node_match.group(1)) - 1  # Convert to 0-based
+                                        dof = int(parts[1].strip())
+                                        try:
+                                            value = float(parts[2].strip())
+                                        except ValueError:
+                                            value = 0.0
+
+                                        # Initialize load entry if not exists
+                                        if node_idx not in point_loads:
+                                            point_loads[node_idx] = (0.0, 0.0)
+
+                                        fx, fy = point_loads[node_idx]
+                                        if dof == 1:
+                                            fx = value
+                                        elif dof == 2:
+                                            fy = value
+                                        point_loads[node_idx] = (fx, fy)
+                                i += 1
+                            continue
+
+                        i += 1
+                        continue
+                    else:
+                        in_node_section = False
+                        in_element_section = False
+                        i += 1
+                        continue
+
+                # Parse node data
+                if in_node_section and line and not line.startswith('*'):
+                    parts = line.split(',')
+                    if len(parts) >= 3:
+                        try:
+                            node_id = int(parts[0].strip())
+                            x = float(parts[1].strip())
+                            y = float(parts[2].strip())
+                            nodes[node_id] = (x, y)
+                        except ValueError:
+                            pass
+
+                # Parse element data (only truss elements)
+                if in_element_section and element_type == 'TRUSS' and line and not line.startswith('*'):
+                    parts = line.split(',')
+                    if len(parts) >= 3:
+                        try:
+                            # elem_id = int(parts[0].strip())  # Not used
+                            n1 = int(parts[1].strip())
+                            n2 = int(parts[2].strip())
+                            connections.append((n1, n2))
+                        except ValueError:
+                            pass
+
+                i += 1
+
+            # Convert nodes dict to list (sorted by node ID)
+            if nodes:
+                max_node_id = max(nodes.keys())
+                for node_id in range(1, max_node_id + 1):
+                    if node_id in nodes:
+                        coordinates.append(nodes[node_id])
+                    else:
+                        # Missing node - use (0, 0) as placeholder
+                        coordinates.append((0.0, 0.0))
+
+            if not coordinates:
+                return False, material_props
+
+            # Clear and rebuild
+            self.clear_all()
+
+            for i, (x, y) in enumerate(coordinates):
+                node = Node(x, y, i)
+                self.nodes.append(node)
+
+            # Convert connections from 1-based to 0-based
+            for n1, n2 in connections:
+                n1_idx = n1 - 1
+                n2_idx = n2 - 1
+                if 0 <= n1_idx < len(self.nodes) and 0 <= n2_idx < len(self.nodes):
+                    self.connections.append((n1_idx, n2_idx))
+
+            # Set boundary conditions
+            self.boundary_conditions = {}
+            for node_idx, bc in boundary_conditions.items():
+                if 0 <= node_idx < len(self.nodes):
+                    self.boundary_conditions[node_idx] = bc
+
+            # Set point loads
+            self.point_loads = {}
+            for node_idx, load in point_loads.items():
+                if 0 <= node_idx < len(self.nodes):
+                    self.point_loads[node_idx] = load
+
+            # Clear displacements (inp files don't contain solution data)
+            self.displacements = None
+            self.original_positions = None
+            self.element_forces = None
+            self.element_stresses = None
+            self.element_strains = None
+            self.element_deformations = None
+            self.nodal_reactions = None
+
+            self.node_count_changed.emit(len(self.nodes))
+            self.connection_count_changed.emit(len(self.connections))
+            self.displacements_changed.emit(False)
+            self.init_history()
+            self.update()
+            return True, material_props
+
+        except Exception:
+            return False, material_props

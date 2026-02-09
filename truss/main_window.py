@@ -63,8 +63,16 @@ class MainWindow(QMainWindow):
         self.loadFxEdit.setValidator(QDoubleValidator())
         self.loadFyEdit.setValidator(QDoubleValidator())
 
+        # Setup node position edit validators
+        self.nodePosXEdit.setValidator(QDoubleValidator())
+        self.nodePosYEdit.setValidator(QDoubleValidator())
+
         # State for reset functionality
         self.imported_state: dict | None = None
+
+        # File tracking state
+        self.current_file: str | None = None  # Path to currently open .truss file
+        self.unsaved_changes: bool = False  # Track if there are unsaved changes
 
         # Setup scale edit validator
         self.scaleEdit.setValidator(QDoubleValidator(0.0, 1000.0, 2))
@@ -94,6 +102,7 @@ class MainWindow(QMainWindow):
         self.canvas.node_count_changed.connect(self._update_status)
         self.canvas.connection_count_changed.connect(self._update_status)
         self.canvas.selection_changed.connect(self._on_selection_changed)
+        self.canvas.element_selection_changed.connect(self._update_status)
         self.canvas.mode_changed.connect(self._update_mode_display)
         self.canvas.grid_toggled.connect(self._on_grid_toggled)
         self.canvas.displacements_changed.connect(self._on_displacements_changed)
@@ -133,21 +142,35 @@ class MainWindow(QMainWindow):
         self.computeStiffnessBtn.clicked.connect(self._compute_stiffness)
         self.computeDisplacementsBtn.clicked.connect(self._compute_displacements)
 
+        # Node position controls
+        self.canvas.selection_changed.connect(self._update_node_position_ui)
+        self.canvas.node_moved.connect(self._update_node_position_ui)
+        self.nodePosXEdit.editingFinished.connect(self._apply_node_position)
+        self.nodePosYEdit.editingFinished.connect(self._apply_node_position)
+
         # Invalidate solution when structure changes
         self.canvas.node_count_changed.connect(self._invalidate_solution)
         self.canvas.connection_count_changed.connect(self._invalidate_solution)
+
+        # Track unsaved changes
+        self.canvas.node_count_changed.connect(self._mark_unsaved)
+        self.canvas.connection_count_changed.connect(self._mark_unsaved)
+        self.canvas.node_moved.connect(self._mark_unsaved)
 
     def keyPressEvent(self, event):
         key = event.key()
         modifiers = event.modifiers()
 
-        # Ctrl+Z for undo, Ctrl+Y for redo
+        # Ctrl+Z for undo, Ctrl+Y for redo, Ctrl+S for save
         if modifiers & Qt.KeyboardModifier.ControlModifier:
             if key == Qt.Key.Key_Z:
                 self._undo()
                 return
             elif key == Qt.Key.Key_Y:
                 self._redo()
+                return
+            elif key == Qt.Key.Key_S:
+                self._save_file()
                 return
 
         if key == Qt.Key.Key_Space:
@@ -172,6 +195,70 @@ class MainWindow(QMainWindow):
     def _redo(self):
         """Redo the last undone action"""
         self.canvas.redo()
+
+    def _mark_unsaved(self, _=None):
+        """Mark that there are unsaved changes"""
+        if not self.unsaved_changes:
+            self.unsaved_changes = True
+            self._update_window_title()
+
+    def _mark_saved(self):
+        """Mark that changes have been saved"""
+        self.unsaved_changes = False
+        self._update_window_title()
+
+    def _update_window_title(self):
+        """Update window title to show filename and unsaved indicator"""
+        title = f"Truss v{self.version}"
+        if self.current_file:
+            filename = Path(self.current_file).name
+            title += f" - {filename}"
+        if self.unsaved_changes:
+            title += " *"
+        self.setWindowTitle(title)
+
+    def _save_file(self):
+        """Save to current file or prompt for location (Ctrl+S)"""
+        if len(self.canvas.nodes) == 0:
+            QMessageBox.information(self, "Save", "No data to save!")
+            return
+
+        if self.current_file:
+            # Save to existing file
+            self._save_to_file(self.current_file)
+        else:
+            # No file open - prompt for save location (only .truss)
+            file_path, _ = QFileDialog.getSaveFileName(
+                self,
+                "Save Truss File",
+                "",
+                "Truss files (*.truss)"
+            )
+            if file_path:
+                # Ensure .truss extension
+                if not file_path.lower().endswith('.truss'):
+                    file_path += '.truss'
+                self._save_to_file(file_path)
+
+    def _save_to_file(self, file_path: str):
+        """Save data to the specified file"""
+        try:
+            # Get material properties from UI
+            E = float(self.eModEdit.text()) if self.eModEdit.text() else 210000.0
+            A = float(self.areaEdit.text()) if self.areaEdit.text() else 100.0
+        except ValueError:
+            E = 210000.0
+            A = 100.0
+
+        text = self.canvas.export_to_text(E, A)
+        if text is None:
+            return
+
+        with open(file_path, "w") as f:
+            f.write(text)
+
+        self.current_file = file_path
+        self._mark_saved()
 
     def _toggle_draw_mode(self):
         if self.canvas.mode == Mode.DRAW:
@@ -256,36 +343,80 @@ class MainWindow(QMainWindow):
         # Show selected node info if single node selected
         node_info = self.canvas.get_selected_node_info()
         if node_info:
-            msg = f"{base_msg} | Node {node_info['index']}: ({node_info['x']:.1f}, {node_info['y']:.1f})"
+            # Use 1-based index for display
+            msg = f"{base_msg} | Node {node_info['index'] + 1}: ({node_info['x']:.1f}, {node_info['y']:.1f})"
             if 'dx' in node_info:
                 msg += f" | Disp: ({node_info['dx']:.4f}, {node_info['dy']:.4f})"
+            if 'fx' in node_info:
+                msg += f" | Load: ({node_info['fx']:.2f}, {node_info['fy']:.2f}) N"
             self.statusbar.showMessage(msg)
-        else:
-            self.statusbar.showMessage(base_msg)
+            return
+
+        # Show selected element info if single element selected
+        elem_info = self.canvas.get_selected_element_info()
+        if elem_info:
+            # Use 1-based indices for display
+            msg = f"{base_msg} | Element {elem_info['index'] + 1}: Nodes ({elem_info['node1'] + 1}, {elem_info['node2'] + 1}) | Length: {elem_info['length']:.2f}"
+            if 'force' in elem_info:
+                msg += f" | Force: {elem_info['force']:.2f} N"
+            if 'stress' in elem_info:
+                msg += f" | Stress: {elem_info['stress']:.2f} MPa"
+            self.statusbar.showMessage(msg)
+            return
+
+        self.statusbar.showMessage(base_msg)
 
     def _export_data(self):
-        text = self.canvas.export_to_text()
-        if text is None:
+        if len(self.canvas.nodes) == 0:
             QMessageBox.information(self, "Export", "No nodes to export!")
             return
 
-        file_path, _ = QFileDialog.getSaveFileName(
+        file_path, selected_filter = QFileDialog.getSaveFileName(
             self,
             "Export Data",
             "",
-            "Truss files (*.truss);;Text files (*.txt);;All files (*.*)"
+            "Truss files (*.truss);;Abaqus input files (*.inp);;Text files (*.txt);;All files (*.*)"
         )
 
         if file_path:
+            # Determine format based on file extension
+            is_inp = file_path.lower().endswith('.inp')
+            is_truss = file_path.lower().endswith('.truss')
+
+            # Get material properties from UI
+            try:
+                E = float(self.eModEdit.text()) if self.eModEdit.text() else 210000.0
+            except ValueError:
+                E = 210000.0
+            try:
+                A = float(self.areaEdit.text()) if self.areaEdit.text() else 100.0
+            except ValueError:
+                A = 100.0
+
+            if is_inp:
+                text = self.canvas.export_to_inp(E, A)
+            else:
+                text = self.canvas.export_to_text(E, A)
+
+            if text is None:
+                QMessageBox.information(self, "Export", "No data to export!")
+                return
+
             with open(file_path, "w") as f:
                 f.write(text)
 
+            # If saving as .truss, update current file and mark saved
+            if is_truss:
+                self.current_file = file_path
+                self._mark_saved()
+
             n = len(self.canvas.nodes)
             c = len(self.canvas.connections)
+            format_name = "Abaqus .inp" if is_inp else "Truss"
             QMessageBox.information(
                 self,
                 "Export",
-                f"Data exported successfully!\n\nNodes: {n}\nConnections: {c}"
+                f"Data exported successfully!\n\nFormat: {format_name}\nNodes: {n}\nConnections: {c}"
             )
 
     def _import_data(self):
@@ -293,34 +424,73 @@ class MainWindow(QMainWindow):
             self,
             "Import Data",
             "",
-            "Truss files (*.truss);;Text files (*.txt);;All files (*.*)"
+            "Truss files (*.truss);;Abaqus input files (*.inp);;Text files (*.txt);;All files (*.*)"
         )
 
         if file_path:
             with open(file_path, "r") as f:
                 text = f.read()
 
-            # Temporarily disconnect invalidation signals during import
-            # to preserve solver results from the file
+            # Temporarily disconnect invalidation and unsaved tracking signals during import
             self.canvas.node_count_changed.disconnect(self._invalidate_solution)
             self.canvas.connection_count_changed.disconnect(self._invalidate_solution)
+            self.canvas.node_count_changed.disconnect(self._mark_unsaved)
+            self.canvas.connection_count_changed.disconnect(self._mark_unsaved)
+            self.canvas.node_moved.disconnect(self._mark_unsaved)
 
-            success = self.canvas.import_from_text(text)
+            # Determine format based on file extension
+            is_inp = file_path.lower().endswith('.inp')
+            is_truss = file_path.lower().endswith('.truss')
+            material_props = {}
 
-            # Reconnect invalidation signals
+            if is_inp:
+                success, material_props = self.canvas.import_from_inp(text)
+            else:
+                success, material_props = self.canvas.import_from_text(text)
+
+            # Reconnect signals
             self.canvas.node_count_changed.connect(self._invalidate_solution)
             self.canvas.connection_count_changed.connect(self._invalidate_solution)
+            self.canvas.node_count_changed.connect(self._mark_unsaved)
+            self.canvas.connection_count_changed.connect(self._mark_unsaved)
+            self.canvas.node_moved.connect(self._mark_unsaved)
 
             if success:
                 # Save imported state for reset functionality
                 self.imported_state = self.canvas.save_state_snapshot()
                 self.resetBtn.setEnabled(True)
 
+                # If opening a .truss file, track it as current file
+                if is_truss:
+                    self.current_file = file_path
+                    self.unsaved_changes = False
+                    self._update_window_title()
+                else:
+                    # For .inp files, don't set as current file (export format)
+                    self.current_file = None
+                    self.unsaved_changes = False
+                    self._update_window_title()
+
+                # Update material properties if available
+                if material_props:
+                    if 'E' in material_props:
+                        self.eModEdit.setText(str(material_props['E']))
+                    if 'A' in material_props:
+                        self.areaEdit.setText(str(material_props['A']))
+
                 n = len(self.canvas.nodes)
                 c = len(self.canvas.connections)
                 has_disp = self.canvas.has_displacements()
                 has_solver_results = self.canvas.element_forces is not None
-                msg = f"Data imported successfully!\n\nNodes: {n}\nConnections: {c}"
+                has_bc = bool(self.canvas.boundary_conditions)
+                has_loads = bool(self.canvas.point_loads)
+
+                format_name = "Abaqus .inp" if is_inp else "Truss"
+                msg = f"Data imported successfully!\n\nFormat: {format_name}\nNodes: {n}\nConnections: {c}"
+                if has_bc:
+                    msg += f"\nBoundary conditions: {len(self.canvas.boundary_conditions)} nodes"
+                if has_loads:
+                    msg += f"\nPoint loads: {len(self.canvas.point_loads)} nodes"
                 if has_disp:
                     msg += "\nDisplacements: Yes"
                 if has_solver_results:
@@ -331,11 +501,18 @@ class MainWindow(QMainWindow):
                     self.showStrainFieldRadio.setEnabled(True)
                 QMessageBox.information(self, "Import", msg)
             else:
-                QMessageBox.warning(
-                    self,
-                    "Import Error",
-                    "Failed to parse the file. Make sure it contains 'coordinates' and 'connections' arrays."
-                )
+                if is_inp:
+                    QMessageBox.warning(
+                        self,
+                        "Import Error",
+                        "Failed to parse the .inp file. Make sure it contains *Node and *Element sections with T2D2 truss elements."
+                    )
+                else:
+                    QMessageBox.warning(
+                        self,
+                        "Import Error",
+                        "Failed to parse the file. Make sure it contains 'coordinates' and 'connections' arrays."
+                    )
 
     def _clear_all(self):
         if len(self.canvas.nodes) == 0:
@@ -353,6 +530,9 @@ class MainWindow(QMainWindow):
             self.canvas.clear_all()
             self.imported_state = None
             self.resetBtn.setEnabled(False)
+            self.current_file = None
+            self.unsaved_changes = False
+            self._update_window_title()
 
     def _reset_to_imported(self):
         """Reset structure to the last imported state"""
@@ -777,7 +957,8 @@ class MainWindow(QMainWindow):
                 results.element_stresses,
                 results.element_strains,
                 results.element_deformations,
-                results.reactions
+                results.reactions,
+                results.nodal_loads
             )
 
             # Enable field visualization radio buttons
@@ -807,3 +988,38 @@ class MainWindow(QMainWindow):
                 "Solver Error",
                 str(e)
             )
+
+    def _update_node_position_ui(self, _=None):
+        """Update node position UI based on current selection"""
+        node_info = self.canvas.get_selected_node_info()
+
+        if node_info:
+            # Single node selected - enable editing and show coordinates
+            self.nodePosXEdit.setEnabled(True)
+            self.nodePosYEdit.setEnabled(True)
+
+            # Update text fields with current position
+            self.nodePosXEdit.setText(f"{node_info['x']:.1f}")
+            self.nodePosYEdit.setText(f"{node_info['y']:.1f}")
+        else:
+            # No single node selected - disable editing
+            self.nodePosXEdit.setEnabled(False)
+            self.nodePosYEdit.setEnabled(False)
+            self.nodePosXEdit.clear()
+            self.nodePosYEdit.clear()
+
+    def _apply_node_position(self):
+        """Apply entered position values to selected node"""
+        node_info = self.canvas.get_selected_node_info()
+        if not node_info:
+            return
+
+        try:
+            new_x = float(self.nodePosXEdit.text()) if self.nodePosXEdit.text() else node_info['x']
+            new_y = float(self.nodePosYEdit.text()) if self.nodePosYEdit.text() else node_info['y']
+        except ValueError:
+            return
+
+        # Only update if position actually changed
+        if abs(new_x - node_info['x']) > 0.001 or abs(new_y - node_info['y']) > 0.001:
+            self.canvas.set_node_position(node_info['index'], new_x, new_y)
